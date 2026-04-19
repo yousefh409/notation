@@ -1,0 +1,57 @@
+name: NotionAgent
+options:
+  bundleIdPrefix: com.yousefh
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "-"
+    ENABLE_HARDENED_RUNTIME: NO
+    PRODUCT_BUNDLE_IDENTIFIER: com.yousefh.notionagent
+
+targets:
+  NotionAgent:
+    type: application
+    platform: macOS
+    sources:
+      - path: NotionAgent
+        excludes:
+          - Resources/Info.plist
+          - Resources/NotionAgent.entitlements
+    settings:
+      base:
+        INFOPLIST_FILE: NotionAgent/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: NotionAgent/Resources/NotionAgent.entitlements
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+        GENERATE_INFOPLIST_FILE: NO
+
+  NotionAgentTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: NotionAgentTests
+    dependencies:
+      - target: NotionAgent
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/NotionAgent.app/Contents/MacOS/NotionAgent"
+        PRODUCT_BUNDLE_IDENTIFIER: com.yousefh.notionagent.tests
+
+schemes:
+  NotionAgent:
+    build:
+      targets:
+        NotionAgent: all
+        NotionAgentTests: [test]
+    test:
+      targets:
+        - NotionAgentTests
+      gatherCoverageData: true

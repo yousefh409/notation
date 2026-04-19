@@ -1,0 +1,449 @@
+import SwiftUI
+import Combine
+
+@MainActor
+final class AppState: ObservableObject {
+    static let shared = AppState()
+
+    @Published var isRecording = false
+    @Published var transcript = ""
+    @Published var liveTranscript = ""
+    @Published var lastContext: CapturedContext?
+    @Published var status: String = "Idle"
+    @Published var errorMessage: String?
+    @Published var isAuthenticatedWithNotion: Bool = false
+    @Published var workspaceName: String = ""
+    @Published var conversationActive: Bool = false
+    @Published var favorites: [Favorite] = FavoritesStore.load()
+    @Published var appRoutes: [AppRouteRule] = AppRoutesStore.load()
+
+    // User settings (persisted in UserDefaults)
+    @AppStorage("defaultParentPageId") var defaultParentPageId: String = ""
+    @AppStorage("redirectPort") var redirectPort: Int = 53682
+    /// When true, every Notion write asks for explicit approval via a modal
+    /// before the API call is made. Default off — the undo HUD is the safety net.
+    @AppStorage("confirmationMode") var confirmationMode: Bool = false
+    /// Seconds the undo HUD stays visible after a write.
+    @AppStorage("undoWindowSeconds") var undoWindowSeconds: Double = 5
+    /// Recording mode: false = hold-to-talk (default), true = tap-toggle.
+    @AppStorage("toggleRecording") var toggleRecording: Bool = false {
+        didSet { hotkey.toggleMode = toggleRecording }
+    }
+    /// Play subtle earcons on record start / stop.
+    @AppStorage("earconsEnabled") var earconsEnabled: Bool = true
+    /// Quick-capture mode: skip Claude entirely, dump transcript as a bullet on the
+    /// default parent (or favorite target) so the capture feels instant.
+    @AppStorage("quickCaptureMode") var quickCaptureMode: Bool = false
+    /// Anthropic model to use. Defaults to Sonnet — good balance of speed and tool-use quality.
+    @AppStorage("claudeModel") var claudeModel: String = ClaudeClient.defaultModel
+    /// Persisted hotkey: default ⌥Space (keyCode 49, option flag).
+    @AppStorage("hotkeyKeyCode") var hotkeyKeyCode: Int = 49 {
+        didSet { applyHotkeyBinding() }
+    }
+    @AppStorage("hotkeyFlagsRaw") var hotkeyFlagsRaw: Int = Int(NSEvent.ModifierFlags.option.rawValue) {
+        didSet { applyHotkeyBinding() }
+    }
+
+    private let hotkey = HotkeyManager()
+    private let favoritesHotkey = FavoritesHotkey()
+    /// Control+Option+R (keyCode 15) — resets conversation memory from anywhere.
+    private let resetMemoryHotkey = SecondaryHotkey(keyCode: 15, requiredFlags: [.control, .option])
+    private let speech = SpeechRecognizer()
+    private let capture = ContextCapture()
+    private let agent = Agent()
+
+    /// Whether the current turn is a dry run (press started with Shift held).
+    private var dryRunThisTurn = false
+    /// Parent page for the current turn — set by a favorite hotkey, consumed by runAgent.
+    private var pendingParentOverride: String?
+    /// Friendly label describing the favorite for the live HUD.
+    private var pendingFavoriteLabel: String?
+    /// Optional routing hint handed to the agent (e.g. daily-journal instructions).
+    private var pendingRouteHint: String?
+
+    private init() {
+        isAuthenticatedWithNotion = Keychain.get(Keychain.Key.notionAccessToken) != nil
+        workspaceName = Keychain.get(Keychain.Key.notionWorkspaceName) ?? ""
+        conversationActive = agent.hasActiveMemory
+    }
+
+    /// Called once at app launch.
+    func bootstrap() {
+        hotkey.toggleMode = toggleRecording
+        hotkey.bind(
+            keyCode: UInt16(hotkeyKeyCode),
+            flags: NSEvent.ModifierFlags(rawValue: UInt(hotkeyFlagsRaw))
+        )
+        hotkey.onPress = { [weak self] dryRun in
+            Task { @MainActor in self?.handleHotkeyPressed(dryRun: dryRun) }
+        }
+        hotkey.onRelease = { [weak self] in Task { @MainActor in self?.handleHotkeyReleased() } }
+        hotkey.register()
+
+        favoritesHotkey.onPress = { [weak self] slot, dryRun in
+            Task { @MainActor in self?.handleFavoritePressed(slot: slot, dryRun: dryRun) }
+        }
+        favoritesHotkey.onRelease = { [weak self] _ in
+            Task { @MainActor in self?.handleHotkeyReleased() }
+        }
+        favoritesHotkey.register()
+
+        resetMemoryHotkey.onTrigger = { [weak self] in
+            Task { @MainActor in
+                self?.resetConversation()
+                self?.status = "Memory cleared."
+                NotificationService.shared.post(title: "Notion Agent", body: "Conversation memory cleared.", url: nil)
+            }
+        }
+        resetMemoryHotkey.register()
+
+        NotificationCenter.default.addObserver(
+            forName: .favoritesDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.favorites = FavoritesStore.load() }
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: .appRoutesDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.appRoutes = AppRoutesStore.load() }
+        }
+
+        NotificationService.shared.requestAuthorization()
+    }
+
+    // MARK: - Favorites
+
+    func saveFavorites(_ list: [Favorite]) {
+        favorites = list
+        FavoritesStore.save(list)
+    }
+
+    func saveAppRoutes(_ rules: [AppRouteRule]) {
+        appRoutes = rules
+        AppRoutesStore.save(rules)
+    }
+
+    /// Resolve the parent page for the current turn.
+    /// Priority: explicit favorite override → app-routing rule match → workspace default.
+    private func resolvedTurnParent() -> String? {
+        if let override = pendingParentOverride, !override.isEmpty { return override }
+        if let route = AppRoutesStore.match(bundleId: lastContext?.bundleId, appName: lastContext?.appName),
+           !route.pageId.isEmpty {
+            return route.pageId
+        }
+        return defaultParentPageId.isEmpty ? nil : defaultParentPageId
+    }
+
+    /// Human-readable routing label for the current turn (used in the HUD badge).
+    private func routingLabelForTurn() -> String? {
+        if let fav = pendingFavoriteLabel { return fav }
+        if let route = AppRoutesStore.match(bundleId: lastContext?.bundleId, appName: lastContext?.appName) {
+            return "auto → \(route.title)"
+        }
+        return nil
+    }
+
+    private func handleFavoritePressed(slot: Int, dryRun: Bool) {
+        guard !isRecording else { return }
+        guard let fav = FavoritesStore.favorite(forSlot: slot) else {
+            errorMessage = "No favorite bound to slot \(slot). Add one in Settings → Favorites."
+            return
+        }
+        pendingParentOverride = fav.pageId
+        if fav.isDaily {
+            let today = fav.todaysDailyTitle()
+            pendingFavoriteLabel = "\(fav.title) · \(today)"
+            pendingRouteHint = """
+            This turn is for a DAILY JOURNAL. Today is \(today).
+            Target: a child page of parent \(fav.pageId) whose title is exactly "\(today)".
+            Procedure:
+              1. Call search_pages with query "\(today)" to see if today's page already exists under that parent.
+              2. If found, append_blocks to it.
+              3. If not found, create_page with title "\(today)" and parent_id "\(fav.pageId)", then (if needed) append_blocks for anything extra.
+            Do NOT create the page under the user's default parent — use \(fav.pageId).
+            """
+        } else {
+            pendingFavoriteLabel = fav.title
+            pendingRouteHint = nil
+        }
+        handleHotkeyPressed(dryRun: dryRun)
+    }
+
+    /// Re-bind the global hotkey after the user changes it in Settings.
+    private func applyHotkeyBinding() {
+        hotkey.bind(
+            keyCode: UInt16(hotkeyKeyCode),
+            flags: NSEvent.ModifierFlags(rawValue: UInt(hotkeyFlagsRaw))
+        )
+        hotkey.register()
+    }
+
+    func resetHotkeyToDefault() {
+        hotkeyKeyCode = 49
+        hotkeyFlagsRaw = Int(NSEvent.ModifierFlags.option.rawValue)
+    }
+
+    func resetConversation() {
+        agent.resetMemory()
+        conversationActive = false
+    }
+
+    var instructionsFileURL: URL { agent.instructionsFileURL }
+
+    func openInstructionsFile() {
+        NSWorkspace.shared.open(instructionsFileURL)
+    }
+
+    // MARK: - Recording flow
+
+    private func handleHotkeyPressed(dryRun: Bool) {
+        guard !isRecording else { return }
+        errorMessage = nil
+        dryRunThisTurn = dryRun
+        lastContext = capture.grabFromFrontmostApp()
+        let routeLabel = routingLabelForTurn()
+        status = [
+            dryRun ? "Listening… (dry run)" : "Listening…",
+            routeLabel.map { "→ \($0)" },
+        ].compactMap { $0 }.joined(separator: " ")
+        liveTranscript = ""
+        transcript = ""
+        isRecording = true
+        if earconsEnabled { Earcons.start() }
+        let badge = Self.contextBadge(from: lastContext, routing: routeLabel)
+        LiveStatusHUDController.shared.updateTranscript("", context: badge)
+        speech.start { [weak self] partial in
+            Task { @MainActor in
+                self?.liveTranscript = partial
+                let b = Self.contextBadge(from: self?.lastContext, routing: self?.routingLabelForTurn())
+                LiveStatusHUDController.shared.updateTranscript(partial, context: b)
+            }
+        } onError: { [weak self] err in
+            Task { @MainActor in
+                self?.errorMessage = err
+                self?.isRecording = false
+                self?.status = "Error"
+                LiveStatusHUDController.shared.set(.hidden)
+                if self?.earconsEnabled == true { Earcons.error() }
+            }
+        }
+    }
+
+    private static func contextBadge(from ctx: CapturedContext?, routing: String? = nil) -> String? {
+        let routeStr = routing.map { "→ \($0)" }
+        let ctxStr: String? = {
+            guard let ctx else { return nil }
+            if let t = ctx.pageTitle, !t.isEmpty { return "\(ctx.appName) — \(t)" }
+            if let u = ctx.url, !u.isEmpty { return "\(ctx.appName) — \(u)" }
+            return ctx.appName
+        }()
+        let parts = [routeStr, ctxStr].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: "  •  ")
+    }
+
+    private func handleHotkeyReleased() {
+        guard isRecording else { return }
+        isRecording = false
+        status = "Transcribing…"
+        if earconsEnabled { Earcons.stop() }
+        LiveStatusHUDController.shared.setProcessing("Transcribing…")
+        speech.stop { [weak self] finalText in
+            Task { @MainActor in
+                guard let self else { return }
+                self.transcript = finalText
+                if finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.status = "Idle"
+                    LiveStatusHUDController.shared.set(.hidden)
+                    return
+                }
+                await self.runAgent()
+            }
+        }
+    }
+
+    /// Quick-capture flow: bypass the LLM entirely and append the transcript as a
+    /// single bullet to the target page. Used when the user wants an instant dump
+    /// and doesn't need any routing / formatting intelligence.
+    private func runQuickCapture() async {
+        status = "Capturing…"
+        LiveStatusHUDController.shared.setProcessing("Capturing…")
+        defer {
+            pendingParentOverride = nil
+            pendingFavoriteLabel = nil
+            pendingRouteHint = nil
+        }
+        guard let parent = (resolvedTurnParent()).flatMap(NotionClient.normalizePageId) else {
+            errorMessage = "Set a default parent page in Settings → Agent first."
+            status = "Error"
+            LiveStatusHUDController.shared.set(.hidden)
+            if earconsEnabled { Earcons.error() }
+            return
+        }
+        do {
+            let block = NotionClient.bullet(transcript)
+            let client = NotionClient()
+            let ids = try await client.appendBlocks(to: parent, blocks: [block])
+            let entry = ActionLog.Entry(
+                id: UUID().uuidString,
+                timestamp: Date(),
+                kind: .appendedBlocks,
+                pageId: parent,
+                pageUrl: "",
+                title: "quick capture",
+                appendedBlockIds: ids,
+                transcript: transcript
+            )
+            agent.logActions([NotionTools.ToolAction(label: "Captured", url: "", logEntry: entry)])
+            status = "Captured."
+            LiveStatusHUDController.shared.set(.hidden)
+            UndoHUDController.shared.present(label: "Captured to Notion", seconds: undoWindowSeconds) { [weak self] in
+                Task { @MainActor in await self?.undoLast() }
+            }
+            NotificationService.shared.post(title: "Notion Agent", body: "Captured: \(transcript.prefix(80))", url: nil)
+        } catch {
+            errorMessage = error.localizedDescription
+            status = "Error"
+            LiveStatusHUDController.shared.set(.hidden)
+            if earconsEnabled { Earcons.error() }
+        }
+    }
+
+    private func runAgent() async {
+        // Quick-capture bypass: no LLM, just dump a bullet straight to the target.
+        if quickCaptureMode && !dryRunThisTurn {
+            await runQuickCapture()
+            return
+        }
+
+        status = dryRunThisTurn ? "Previewing…" : "Thinking…"
+        LiveStatusHUDController.shared.set(.tooling(trace: []))
+
+        let approver: NotionTools.WriteApprover = { [weak self] summary in
+            guard let self else { return true }
+            if !self.confirmationMode { return true }
+            return await ConfirmationPrompter.approve(summary: summary)
+        }
+
+        let onToolCall: (String, [String: Any]) -> Void = { name, input in
+            Task { @MainActor in
+                LiveStatusHUDController.shared.appendTrace(Self.traceLine(name: name, input: input))
+            }
+        }
+
+        let turnParent: String? = resolvedTurnParent()
+
+        do {
+            let outcome = try await agent.run(
+                transcript: transcript,
+                context: lastContext,
+                defaultParentPageId: turnParent,
+                dryRun: dryRunThisTurn,
+                routeHint: pendingRouteHint,
+                model: claudeModel,
+                approver: approver,
+                onToolCall: onToolCall
+            )
+            status = outcome.reply
+            conversationActive = agent.hasActiveMemory
+            LiveStatusHUDController.shared.set(.hidden)
+
+            if let primary = outcome.actions.last, !dryRunThisTurn {
+                UndoHUDController.shared.present(
+                    label: primary.label,
+                    seconds: undoWindowSeconds
+                ) { [weak self] in
+                    Task { @MainActor in await self?.undoLast() }
+                }
+                NotificationService.shared.post(
+                    title: "Notion Agent",
+                    body: outcome.reply,
+                    url: primary.url
+                )
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            status = "Error"
+            LiveStatusHUDController.shared.set(.hidden)
+            if earconsEnabled { Earcons.error() }
+        }
+        dryRunThisTurn = false
+        pendingParentOverride = nil
+        pendingFavoriteLabel = nil
+        pendingRouteHint = nil
+    }
+
+    private static func traceLine(name: String, input: [String: Any]) -> String {
+        switch name {
+        case "search_pages":      return "🔍 search: \(input["query"] as? String ?? "")"
+        case "list_recent_pages": return "📋 list recent"
+        case "read_page":         return "📖 read \(input["page_id"] as? String ?? "")"
+        case "create_page":       return "✍️ create: \(input["title"] as? String ?? "")"
+        case "append_blocks":     return "➕ append to \(input["page_id"] as? String ?? "")"
+        case "update_block":      return "✏️ edit block \(input["block_id"] as? String ?? "")"
+        default:                  return "• \(name)"
+        }
+    }
+
+    // MARK: - Undo / Retry
+
+    func undoLast() async {
+        do {
+            if let summary = try await agent.undoLastAction() {
+                status = summary
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    var lastActionSummary: String? { agent.lastActionSummary }
+
+    func actionHistory() -> [ActionLog.Entry] { agent.history() }
+
+    func retryLast() {
+        guard !transcript.isEmpty else { return }
+        RetryWindowController.shared.present(initialText: transcript) { [weak self] edited in
+            Task { @MainActor in
+                guard let self else { return }
+                self.transcript = edited
+                self.lastContext = nil
+                self.dryRunThisTurn = false
+                await self.runAgent()
+            }
+        }
+    }
+
+    // MARK: - Auth
+
+    func signInToNotion() {
+        Task {
+            do {
+                let result = try await NotionOAuth.shared.run(port: redirectPort)
+                Keychain.set(result.accessToken, for: Keychain.Key.notionAccessToken)
+                Keychain.set(result.workspaceName, for: Keychain.Key.notionWorkspaceName)
+                Keychain.set(result.botId, for: Keychain.Key.notionBotId)
+                await MainActor.run {
+                    self.isAuthenticatedWithNotion = true
+                    self.workspaceName = result.workspaceName
+                }
+            } catch {
+                await MainActor.run {
+                    self.errorMessage = "Notion sign-in failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func signOutOfNotion() {
+        Keychain.set(nil, for: Keychain.Key.notionAccessToken)
+        Keychain.set(nil, for: Keychain.Key.notionWorkspaceName)
+        Keychain.set(nil, for: Keychain.Key.notionBotId)
+        isAuthenticatedWithNotion = false
+        workspaceName = ""
+    }
+}
