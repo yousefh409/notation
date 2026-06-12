@@ -41,5 +41,9 @@ enum Keychain {
         static let notionAccessToken = "notion_access_token"
         static let notionWorkspaceName = "notion_workspace_name"
         static let notionBotId = "notion_bot_id"
+        static let vendoAPIKey = "vendo_api_key"
+        static let vendoNotionToken = "vendo_notion_token"
+        static let vendoAnthropicKey = "vendo_anthropic_key"
+        static let vendoWorkspaceName = "vendo_workspace_name"
     }
 }

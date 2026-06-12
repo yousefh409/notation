@@ -81,5 +81,9 @@ final class KeychainTests: XCTestCase {
         XCTAssertEqual(Keychain.Key.notionAccessToken, "notion_access_token")
         XCTAssertEqual(Keychain.Key.notionWorkspaceName, "notion_workspace_name")
         XCTAssertEqual(Keychain.Key.notionBotId, "notion_bot_id")
+        XCTAssertEqual(Keychain.Key.vendoAPIKey, "vendo_api_key")
+        XCTAssertEqual(Keychain.Key.vendoNotionToken, "vendo_notion_token")
+        XCTAssertEqual(Keychain.Key.vendoAnthropicKey, "vendo_anthropic_key")
+        XCTAssertEqual(Keychain.Key.vendoWorkspaceName, "vendo_workspace_name")
     }
 }
