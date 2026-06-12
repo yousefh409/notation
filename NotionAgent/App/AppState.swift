@@ -1,5 +1,18 @@
 import SwiftUI
 import Combine
+import Vendo
+
+/// UI-renderable state of the Vendo connection flow.
+/// `connected(workspace: nil)` means the Vendo key is saved and valid but the
+/// Notion connection hasn't completed yet; a non-nil workspace means Notion is
+/// connected through Vendo.
+enum VendoConnectionState: Equatable {
+    case notConnected
+    case validating
+    case awaitingNotion
+    case connected(workspace: String?)
+    case error(String)
+}
 
 @MainActor
 final class AppState: ObservableObject {
@@ -16,6 +29,8 @@ final class AppState: ObservableObject {
     @Published var conversationActive: Bool = false
     @Published var favorites: [Favorite] = FavoritesStore.load()
     @Published var appRoutes: [AppRouteRule] = AppRoutesStore.load()
+    @Published var credentialsMode: CredentialsMode = CredentialsMode.current()
+    @Published var vendoConnectionState: VendoConnectionState = .notConnected
 
     // User settings (persisted in UserDefaults)
     @AppStorage("defaultParentPageId") var defaultParentPageId: String = ""
@@ -61,9 +76,20 @@ final class AppState: ObservableObject {
     /// Optional routing hint handed to the agent (e.g. daily-journal instructions).
     private var pendingRouteHint: String?
 
+    /// Vendo SDK wrapper, built lazily from the stored key. Nil until first use
+    /// or when no key is saved.
+    private var vendoService: VendoService?
+
     private init() {
-        isAuthenticatedWithNotion = Keychain.get(Keychain.Key.notionAccessToken) != nil
-        workspaceName = Keychain.get(Keychain.Key.notionWorkspaceName) ?? ""
+        if credentialsMode == .vendo, Keychain.get(Keychain.Key.vendoAPIKey) != nil {
+            let workspace = Keychain.get(Keychain.Key.vendoWorkspaceName)
+            isAuthenticatedWithNotion = Keychain.get(Keychain.Key.vendoNotionToken) != nil
+            workspaceName = workspace ?? ""
+            vendoConnectionState = .connected(workspace: isAuthenticatedWithNotion ? workspace : nil)
+        } else {
+            isAuthenticatedWithNotion = Keychain.get(Keychain.Key.notionAccessToken) != nil
+            workspaceName = Keychain.get(Keychain.Key.notionWorkspaceName) ?? ""
+        }
         conversationActive = agent.hasActiveMemory
     }
 
@@ -114,6 +140,10 @@ final class AppState: ObservableObject {
         }
 
         NotificationService.shared.requestAuthorization()
+
+        if credentialsMode == .vendo {
+            Task { await self.refreshVendoTokens() }
+        }
     }
 
     // MARK: - Favorites
@@ -337,39 +367,53 @@ final class AppState: ObservableObject {
 
         let turnParent: String? = resolvedTurnParent()
 
-        do {
-            let outcome = try await agent.run(
-                transcript: transcript,
-                context: lastContext,
-                defaultParentPageId: turnParent,
-                dryRun: dryRunThisTurn,
-                routeHint: pendingRouteHint,
-                model: claudeModel,
-                approver: approver,
-                onToolCall: onToolCall
-            )
-            status = outcome.reply
-            conversationActive = agent.hasActiveMemory
-            LiveStatusHUDController.shared.set(.hidden)
-
-            if let primary = outcome.actions.last, !dryRunThisTurn {
-                UndoHUDController.shared.present(
-                    label: primary.label,
-                    seconds: undoWindowSeconds
-                ) { [weak self] in
-                    Task { @MainActor in await self?.undoLast() }
-                }
-                NotificationService.shared.post(
-                    title: "Notion Agent",
-                    body: outcome.reply,
-                    url: primary.url
+        var retriedAfterAuthFailure = false
+        while true {
+            do {
+                let outcome = try await agent.run(
+                    transcript: transcript,
+                    context: lastContext,
+                    defaultParentPageId: turnParent,
+                    dryRun: dryRunThisTurn,
+                    routeHint: pendingRouteHint,
+                    model: claudeModel,
+                    approver: approver,
+                    onToolCall: onToolCall
                 )
+                status = outcome.reply
+                conversationActive = agent.hasActiveMemory
+                LiveStatusHUDController.shared.set(.hidden)
+
+                if let primary = outcome.actions.last, !dryRunThisTurn {
+                    UndoHUDController.shared.present(
+                        label: primary.label,
+                        seconds: undoWindowSeconds
+                    ) { [weak self] in
+                        Task { @MainActor in await self?.undoLast() }
+                    }
+                    NotificationService.shared.post(
+                        title: "Notion Agent",
+                        body: outcome.reply,
+                        url: primary.url
+                    )
+                }
+            } catch {
+                // In Vendo mode an expired managed token surfaces as a 401/403.
+                // Refresh tokens once and retry the turn before giving up.
+                if !retriedAfterAuthFailure, credentialsMode == .vendo, Self.isAuthHTTPError(error) {
+                    retriedAfterAuthFailure = true
+                    if let service = try? activeVendoService() {
+                        await service.invalidateTokens()
+                        await service.refreshTokens()
+                    }
+                    continue
+                }
+                errorMessage = error.localizedDescription
+                status = "Error"
+                LiveStatusHUDController.shared.set(.hidden)
+                if earconsEnabled { Earcons.error() }
             }
-        } catch {
-            errorMessage = error.localizedDescription
-            status = "Error"
-            LiveStatusHUDController.shared.set(.hidden)
-            if earconsEnabled { Earcons.error() }
+            break
         }
         dryRunThisTurn = false
         pendingParentOverride = nil
@@ -445,5 +489,132 @@ final class AppState: ObservableObject {
         Keychain.set(nil, for: Keychain.Key.notionBotId)
         isAuthenticatedWithNotion = false
         workspaceName = ""
+    }
+
+    // MARK: - Vendo
+
+    /// True for HTTP 401/403 from either API client — the signature of an
+    /// expired/revoked token that a Vendo token refresh can fix.
+    nonisolated static func isAuthHTTPError(_ error: Error) -> Bool {
+        if case ClaudeClient.ClaudeError.http(let code, _) = error { return code == 401 || code == 403 }
+        if case NotionClient.NotionError.http(let code, _) = error { return code == 401 || code == 403 }
+        return false
+    }
+
+    /// UserDefaults key for the optional Vendo API base override (from the CLI config).
+    static let vendoAPIBaseDefaultsKey = "vendoAPIBase"
+
+    /// Returns the live VendoService, constructing it from the stored key on
+    /// first use. Throws when no Vendo key is saved.
+    private func activeVendoService() throws -> VendoService {
+        if let service = vendoService { return service }
+        guard let key = Keychain.get(Keychain.Key.vendoAPIKey) else {
+            throw VendoServiceError.missingKey
+        }
+        let service = try VendoService(
+            apiKey: key,
+            apiBase: UserDefaults.standard.string(forKey: Self.vendoAPIBaseDefaultsKey)
+        )
+        vendoService = service
+        return service
+    }
+
+    /// Validates a pasted Vendo key with a live connections.list() call, stores
+    /// it, switches the app to Vendo mode, and pulls any available tokens.
+    func connectVendo(key: String, apiBase: String? = nil) async {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            vendoConnectionState = .error("Vendo key is empty.")
+            return
+        }
+        vendoConnectionState = .validating
+        do {
+            let service = try VendoService(apiKey: trimmed, apiBase: apiBase)
+            let connections = try await service.listConnections()
+            Keychain.set(trimmed, for: Keychain.Key.vendoAPIKey)
+            if let apiBase, !apiBase.isEmpty {
+                UserDefaults.standard.set(apiBase, forKey: Self.vendoAPIBaseDefaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.vendoAPIBaseDefaultsKey)
+            }
+            CredentialsMode.set(.vendo)
+            credentialsMode = .vendo
+            vendoService = service
+            await service.refreshTokens()
+            let notion = connections.first { $0.slug == "notion" }
+            if let notion,
+               VendoService.interpretStatus(notion.status, errorMessage: notion.errorMessage) == .connected {
+                Keychain.set(notion.displayName, for: Keychain.Key.vendoWorkspaceName)
+                isAuthenticatedWithNotion = Keychain.get(Keychain.Key.vendoNotionToken) != nil
+                workspaceName = notion.displayName
+                vendoConnectionState = .connected(workspace: notion.displayName)
+            } else {
+                isAuthenticatedWithNotion = false
+                workspaceName = ""
+                vendoConnectionState = .connected(workspace: nil)
+            }
+        } catch {
+            vendoConnectionState = .error(error.localizedDescription)
+        }
+    }
+
+    /// Reads the key written by `vendo login` (~/.vendo/config.json) and connects.
+    func importVendoKeyFromCLI() async {
+        guard let data = try? Data(contentsOf: VendoService.cliConfigURL),
+              let config = VendoService.parseCLIConfig(data) else {
+            vendoConnectionState = .error("No Vendo CLI config found at ~/.vendo/config.json. Run `vendo login` first.")
+            return
+        }
+        await connectVendo(key: config.apiKey, apiBase: config.apiBase)
+    }
+
+    /// Opens Vendo's hosted Notion connect page in the browser and polls until
+    /// the connection completes, then stores tokens + workspace name.
+    func connectNotionViaVendo() async {
+        do {
+            let service = try activeVendoService()
+            let url = try await service.connectURL(slug: "notion")
+            vendoConnectionState = .awaitingNotion
+            NSWorkspace.shared.open(url)
+            let connection = try await service.waitForConnection(slug: "notion")
+            await service.refreshTokens()
+            Keychain.set(connection.displayName, for: Keychain.Key.vendoWorkspaceName)
+            isAuthenticatedWithNotion = Keychain.get(Keychain.Key.vendoNotionToken) != nil
+            workspaceName = connection.displayName
+            vendoConnectionState = .connected(workspace: connection.displayName)
+        } catch {
+            vendoConnectionState = .error(error.localizedDescription)
+        }
+    }
+
+    /// Clears all Vendo credentials and falls back to manual mode.
+    func disconnectVendo() {
+        VendoService.clearStoredCredentials()
+        UserDefaults.standard.removeObject(forKey: Self.vendoAPIBaseDefaultsKey)
+        CredentialsMode.set(.manual)
+        credentialsMode = .manual
+        vendoService = nil
+        vendoConnectionState = .notConnected
+        isAuthenticatedWithNotion = Keychain.get(Keychain.Key.notionAccessToken) != nil
+        workspaceName = Keychain.get(Keychain.Key.notionWorkspaceName) ?? ""
+    }
+
+    /// Fetches fresh Vendo-managed tokens into the Keychain. Per-slug failures
+    /// are tolerated (e.g. Notion not connected yet).
+    func refreshVendoTokens() async {
+        guard credentialsMode == .vendo, let service = try? activeVendoService() else { return }
+        await service.refreshTokens()
+        isAuthenticatedWithNotion = Keychain.get(Keychain.Key.vendoNotionToken) != nil
+    }
+
+    /// Current Vendo credit balance formatted for display (e.g. "$12.34"),
+    /// or nil when unavailable.
+    func vendoBalanceDescription() async -> String? {
+        guard credentialsMode == .vendo,
+              let service = try? activeVendoService(),
+              let balance = try? await service.balance() else { return nil }
+        let amount = Double(balance.creditsRemainingMicros) / 1_000_000
+        let prefix = balance.currency == "USD" ? "$" : balance.currency + " "
+        return String(format: "%@%.2f", prefix, amount)
     }
 }
