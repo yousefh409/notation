@@ -7,12 +7,13 @@ final class NotionClient {
     private let session: URLSession
     private let tokenProvider: () -> String?
 
-    /// Default prod path reads the Notion OAuth token from the Keychain and uses
+    /// Default prod path reads the Notion token for the active CredentialsMode
+    /// from the Keychain (manual OAuth token or Vendo-managed token) and uses
     /// the process-wide default URLSession. Tests inject a custom URLSession
     /// (e.g. wired to MockURLProtocol) and a fixed token.
     init(
         session: URLSession = URLSession(configuration: .default),
-        tokenProvider: @escaping () -> String? = { Keychain.get(Keychain.Key.notionAccessToken) }
+        tokenProvider: @escaping () -> String? = { CredentialsMode.notionToken() }
     ) {
         self.session = session
         self.tokenProvider = tokenProvider

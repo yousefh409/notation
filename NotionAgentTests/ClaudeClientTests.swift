@@ -128,6 +128,20 @@ final class ClaudeClientTests: XCTestCase {
         XCTAssertEqual(sentTools?.count, 0)
     }
 
+    func testEndpointIsInjectable() async throws {
+        MockURLProtocol.handler = { _ in (200, JSONFixture.data(["content": []])) }
+        let proxy = URL(string: "https://anthropic-proxy.vendo.run/v1/messages")!
+        let c = ClaudeClient(
+            session: MockURLProtocol.makeSession(),
+            keyProvider: { "vendo-anthropic-token" },
+            endpoint: proxy
+        )
+        _ = try await c.send(system: "s", messages: [], tools: [])
+        let req = try XCTUnwrap(MockURLProtocol.requests.first)
+        XCTAssertEqual(req.url?.absoluteString, "https://anthropic-proxy.vendo.run/v1/messages")
+        XCTAssertEqual(req.value(forHTTPHeaderField: "x-api-key"), "vendo-anthropic-token")
+    }
+
     // MARK: - Response parsing
 
     func testParsesStopReasonAndTextBlocks() async throws {

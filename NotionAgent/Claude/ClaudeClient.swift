@@ -3,7 +3,10 @@ import Foundation
 /// Minimal Anthropic Messages API client (tool use + prompt caching).
 /// No SDK — plain URLSession.
 final class ClaudeClient {
-    private let endpoint = URL(string: "https://api.anthropic.com/v1/messages")!
+    /// Explicitly injected endpoint, or nil to resolve per request from the
+    /// active CredentialsMode (manual → api.anthropic.com, vendo → Vendo proxy).
+    /// Resolved per request because client instances outlive mode switches.
+    private let fixedEndpoint: URL?
     private let session: URLSession
     private let keyProvider: () -> String?
 
@@ -12,10 +15,12 @@ final class ClaudeClient {
 
     init(
         session: URLSession = URLSession(configuration: .default),
-        keyProvider: @escaping () -> String? = { Keychain.get(Keychain.Key.anthropicAPIKey) }
+        keyProvider: @escaping () -> String? = { CredentialsMode.anthropicKey() },
+        endpoint: URL? = nil
     ) {
         self.session = session
         self.keyProvider = keyProvider
+        self.fixedEndpoint = endpoint
     }
 
     enum ClaudeError: LocalizedError {
@@ -55,6 +60,7 @@ final class ClaudeClient {
             throw ClaudeError.missingKey
         }
 
+        let endpoint = fixedEndpoint ?? CredentialsMode.claudeEndpoint()
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
         req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
