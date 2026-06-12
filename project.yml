@@ -6,6 +6,11 @@ options:
   createIntermediateGroups: true
   generateEmptyDirectories: true
 
+packages:
+  Vendo:
+    url: "https://github.com/runvendo/vendo-sdk-swift"
+    from: "1.0.0"
+
 settings:
   base:
     SWIFT_VERSION: "5.10"
@@ -24,6 +29,8 @@ targets:
         excludes:
           - Resources/Info.plist
           - Resources/NotionAgent.entitlements
+    dependencies:
+      - package: Vendo
     settings:
       base:
         INFOPLIST_FILE: NotionAgent/Resources/Info.plist
