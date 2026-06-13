@@ -6,22 +6,25 @@ struct MenuBarView: View {
 
     /// Rotating examples shown when the agent is idle. Serves as lightweight
     /// discovery — new users see what they can actually say.
-    private static let examples: [String] = [
-        "Try: \"Take a note on this page\"",
-        "Try: \"Add to my reading list\"",
-        "Try: \"Start a new doc called Sprint 12 retro\"",
-        "Try: \"Append the selection as a quote\"",
-        "Try: \"Fix that typo in the last bullet\"",
-        "Try: \"Log today's workout in my journal\"",
-        "Try: \"Hold ⇧⌥Space for a dry-run preview\"",
-        "Tip: add a \"🤖 Agent instructions\" toggle at the top of any page for per-page rules.",
-    ]
+    static func examples(dryRunHotkey: String) -> [String] {
+        [
+            "Try: \"Take a note on this page\"",
+            "Try: \"Add to my reading list\"",
+            "Try: \"Start a new doc called Sprint 12 retro\"",
+            "Try: \"Append the selection as a quote\"",
+            "Try: \"Fix that typo in the last bullet\"",
+            "Try: \"Log today's workout in my journal\"",
+            "Try: hold \(dryRunHotkey) for a dry-run preview",
+            "Tip: add a \"🤖 Agent instructions\" toggle at the top of any page for per-page rules.",
+        ]
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: state.isRecording ? "waveform.circle.fill" : "note.text")
                     .foregroundStyle(state.isRecording ? .red : .primary)
+                    .accessibilityHidden(true)
                 Text("Notion Agent").font(.headline)
                 Spacer()
             }
@@ -34,14 +37,19 @@ struct MenuBarView: View {
                     .foregroundStyle(.secondary)
                 Button("Open Settings") { openSettings() }
             } else {
-                Text("Connected: \(state.workspaceName)")
+                Text(state.workspaceName.isEmpty
+                     ? "Connected to Notion"
+                     : "Connected: \(state.workspaceName)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Group {
                 Text("Status").font(.caption).foregroundStyle(.secondary)
-                Text(state.status).font(.system(.body, design: .monospaced))
+                Text(state.status)
+                    .font(.body)
+                    .lineLimit(6)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if !state.liveTranscript.isEmpty {
@@ -49,10 +57,15 @@ struct MenuBarView: View {
                     .font(.callout)
                     .lineLimit(3)
                     .foregroundStyle(.blue)
+                    .transition(.opacity)
             }
 
             if let err = state.errorMessage {
-                Text(err).font(.caption).foregroundStyle(.red).lineLimit(3)
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(3)
+                    .transition(.opacity)
             }
 
             Divider()
@@ -61,6 +74,7 @@ struct MenuBarView: View {
                 HStack {
                     Image(systemName: "bubble.left.and.bubble.right")
                         .foregroundStyle(.tint)
+                        .accessibilityHidden(true)
                     Text("Memory loaded — the agent can refer back to prior turns.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -69,11 +83,14 @@ struct MenuBarView: View {
                         .buttonStyle(.borderless)
                         .font(.caption)
                 }
+                .transition(.opacity)
             }
 
             if let summary = state.lastActionSummary {
                 HStack {
-                    Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
+                    Image(systemName: "clock.arrow.circlepath")
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                     Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
                     Button("Undo") { Task { await state.undoLast() } }
@@ -88,32 +105,37 @@ struct MenuBarView: View {
                 Divider()
                 Text("Favorites").font(.caption).foregroundStyle(.secondary)
                 ForEach(state.favorites.sorted(by: { $0.slot < $1.slot })) { fav in
-                    HStack {
+                    HStack(spacing: 6) {
                         Text("⌥\(fav.slot)")
                             .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
-                            .frame(width: 28, alignment: .leading)
+                            .frame(width: 30, alignment: .leading)
                         Text(fav.title).font(.caption).lineLimit(1)
                         Spacer()
                         if let urlStr = fav.pageUrl, let url = URL(string: urlStr) {
                             Button {
                                 NSWorkspace.shared.open(url)
-                            } label: { Image(systemName: "arrow.up.right.square") }
-                                .buttonStyle(.borderless)
-                                .font(.caption)
-                                .help("Open in Notion")
+                            } label: {
+                                Image(systemName: "arrow.up.right.square")
+                                    .font(.caption)
+                                    .imageScale(.medium)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Open in Notion")
+                            .accessibilityLabel("Open \(fav.title) in Notion")
                         }
                     }
                 }
             }
 
-            Text("Hold ⌥Space to talk. ⇧⌥Space for a dry-run preview. ⌥1…⌥5 for favorites.")
+            Text("Hold \(state.hotkeyDisplayName) to talk. \(state.dryRunHotkeyDisplayName) for a dry-run preview. ⌥1…⌥5 for favorites.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             if !state.isRecording, state.isAuthenticatedWithNotion {
                 TimelineView(.periodic(from: .now, by: 6)) { timeline in
-                    Text(Self.examples[abs(Int(timeline.date.timeIntervalSince1970 / 6)) % Self.examples.count])
+                    let examples = Self.examples(dryRunHotkey: state.dryRunHotkeyDisplayName)
+                    Text(examples[abs(Int(timeline.date.timeIntervalSince1970 / 6)) % examples.count])
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .italic()
@@ -129,5 +151,10 @@ struct MenuBarView: View {
         }
         .padding(14)
         .frame(width: 300)
+        .animation(.easeInOut(duration: 0.18), value: state.isRecording)
+        .animation(.easeInOut(duration: 0.18), value: state.liveTranscript.isEmpty)
+        .animation(.easeInOut(duration: 0.18), value: state.errorMessage)
+        .animation(.easeInOut(duration: 0.18), value: state.conversationActive)
+        .animation(.easeInOut(duration: 0.18), value: state.isAuthenticatedWithNotion)
     }
 }

@@ -10,6 +10,15 @@ struct NotionPagePickerButton: View {
 
     @State private var isPresented = false
 
+    /// Canonical Notion URL for a page ID. The search endpoint doesn't return
+    /// URLs, so they are derived — notion.so resolves /{32-hex} to the page.
+    static func notionURL(forPageId id: String) -> String {
+        let compact = id.replacingOccurrences(of: "-", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard compact.count == 32, compact.allSatisfy({ $0.isHexDigit }) else { return "" }
+        return "https://www.notion.so/\(compact.lowercased())"
+    }
+
     var body: some View {
         Button(label) { isPresented.toggle() }
             .buttonStyle(.bordered)
@@ -100,7 +109,11 @@ private struct NotionPagePickerPopover: View {
                 await MainActor.run {
                     results = hits.map {
                         let normalized = NotionClient.normalizePageId($0.id) ?? $0.id
-                        return Row(id: normalized, title: $0.title, url: "")
+                        return Row(
+                            id: normalized,
+                            title: $0.title,
+                            url: NotionPagePickerButton.notionURL(forPageId: normalized)
+                        )
                     }
                     loading = false
                 }
