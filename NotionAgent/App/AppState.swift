@@ -415,7 +415,12 @@ final class AppState: ObservableObject {
                         await service.invalidateTokens()
                         await service.refreshTokens()
                     }
-                    continue
+                    // Re-running is only safe when the failed attempt wrote
+                    // nothing yet — a replay would duplicate writes that
+                    // already landed in Notion (the agent has logged them).
+                    if (error as? Agent.TurnError)?.performedWrites != true {
+                        continue
+                    }
                 }
                 errorMessage = error.localizedDescription
                 status = "Error"
@@ -532,8 +537,10 @@ final class AppState: ObservableObject {
     // MARK: - Vendo
 
     /// True for HTTP 401/403 from either API client — the signature of an
-    /// expired/revoked token that a Vendo token refresh can fix.
+    /// expired/revoked token that a Vendo token refresh can fix. Unwraps
+    /// `Agent.TurnError`, which is how mid-turn failures arrive from the agent.
     nonisolated static func isAuthHTTPError(_ error: Error) -> Bool {
+        if let turn = error as? Agent.TurnError { return isAuthHTTPError(turn.underlying) }
         if case ClaudeClient.ClaudeError.http(let code, _) = error { return code == 401 || code == 403 }
         if case NotionClient.NotionError.http(let code, _) = error { return code == 401 || code == 403 }
         return false

@@ -3,6 +3,58 @@ import XCTest
 
 final class AgentHelperTests: XCTestCase {
 
+    // MARK: - isAuthToolError (401/403 must abort the turn, not feed Claude)
+
+    func testNotion401And403AreAuthToolErrors() {
+        XCTAssertTrue(Agent.isAuthToolError(NotionClient.NotionError.http(401, "unauthorized")))
+        XCTAssertTrue(Agent.isAuthToolError(NotionClient.NotionError.http(403, "forbidden")))
+    }
+
+    func testOtherToolErrorsAreNotAuthToolErrors() {
+        XCTAssertFalse(Agent.isAuthToolError(NotionClient.NotionError.http(404, "missing")))
+        XCTAssertFalse(Agent.isAuthToolError(NotionClient.NotionError.http(500, "boom")))
+        XCTAssertFalse(Agent.isAuthToolError(NotionClient.NotionError.notAuthenticated))
+        XCTAssertFalse(Agent.isAuthToolError(URLError(.timedOut)))
+    }
+
+    // MARK: - TurnError
+
+    private static func writeAction() -> NotionTools.ToolAction {
+        let entry = ActionLog.Entry(
+            id: UUID().uuidString,
+            timestamp: Date(),
+            kind: .appendedBlocks,
+            pageId: "p1",
+            pageUrl: "",
+            title: "page",
+            appendedBlockIds: ["b1"],
+            transcript: "t"
+        )
+        return NotionTools.ToolAction(label: "Updated page", url: "", logEntry: entry)
+    }
+
+    func testTurnErrorForwardsUnderlyingDescription() {
+        let err = Agent.TurnError(
+            underlying: ClaudeClient.ClaudeError.http(401, "expired"),
+            completedActions: []
+        )
+        XCTAssertEqual(err.localizedDescription, "Anthropic API 401: expired")
+    }
+
+    func testTurnErrorPerformedWritesReflectsLoggedActions() {
+        let none = Agent.TurnError(underlying: URLError(.timedOut), completedActions: [])
+        XCTAssertFalse(none.performedWrites)
+
+        let readOnly = Agent.TurnError(
+            underlying: URLError(.timedOut),
+            completedActions: [NotionTools.ToolAction(label: "Spoke", url: "", logEntry: nil)]
+        )
+        XCTAssertFalse(readOnly.performedWrites)
+
+        let wrote = Agent.TurnError(underlying: URLError(.timedOut), completedActions: [Self.writeAction()])
+        XCTAssertTrue(wrote.performedWrites)
+    }
+
     // MARK: - humanizeAge
 
     func testHumanizeAgeJustNowUnderAMinute() {

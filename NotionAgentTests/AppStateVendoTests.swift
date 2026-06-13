@@ -27,6 +27,20 @@ final class AppStateVendoTests: XCTestCase {
         XCTAssertFalse(AppState.isAuthHTTPError(URLError(.timedOut)))
     }
 
+    func testAuthErrorsWrappedInTurnErrorAreDetected() {
+        // Mid-turn failures arrive wrapped in Agent.TurnError — the retry
+        // path must still recognize the underlying 401/403.
+        XCTAssertTrue(AppState.isAuthHTTPError(
+            Agent.TurnError(underlying: NotionClient.NotionError.http(401, "expired"), completedActions: [])
+        ))
+        XCTAssertTrue(AppState.isAuthHTTPError(
+            Agent.TurnError(underlying: ClaudeClient.ClaudeError.http(403, "forbidden"), completedActions: [])
+        ))
+        XCTAssertFalse(AppState.isAuthHTTPError(
+            Agent.TurnError(underlying: URLError(.timedOut), completedActions: [])
+        ))
+    }
+
     // MARK: - VendoConnectionState
 
     func testVendoConnectionStateEquality() {

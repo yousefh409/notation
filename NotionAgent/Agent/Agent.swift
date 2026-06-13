@@ -16,6 +16,27 @@ final class Agent {
         let actions: [NotionTools.ToolAction]
     }
 
+    /// Thrown when a turn fails partway through: wraps the underlying error
+    /// plus any actions that already completed, so the caller can tell whether
+    /// re-running the turn is safe (writes that landed would be duplicated).
+    struct TurnError: LocalizedError {
+        let underlying: Error
+        let completedActions: [NotionTools.ToolAction]
+
+        var errorDescription: String? { underlying.localizedDescription }
+        /// True when the failed attempt already wrote to Notion.
+        var performedWrites: Bool { completedActions.contains { $0.logEntry != nil } }
+    }
+
+    /// True for a tool error that signals an expired/revoked Notion token
+    /// (HTTP 401/403) — the one kind of tool failure the caller can fix with
+    /// a Vendo token refresh, so it must abort the turn instead of being
+    /// relayed to Claude as a tool_result string.
+    static func isAuthToolError(_ error: Error) -> Bool {
+        if case NotionClient.NotionError.http(let code, _) = error { return code == 401 || code == 403 }
+        return false
+    }
+
     func run(
         transcript: String,
         context: CapturedContext?,
@@ -45,49 +66,62 @@ final class Agent {
 
         var actions: [NotionTools.ToolAction] = []
 
-        for _ in 0..<6 {
-            let response = try await claude.send(
-                system: system,
-                messages: messages,
-                tools: NotionTools.definitions,
-                model: model
-            )
+        do {
+            for _ in 0..<6 {
+                let response = try await claude.send(
+                    system: system,
+                    messages: messages,
+                    tools: NotionTools.definitions,
+                    model: model
+                )
 
-            messages.append(["role": "assistant", "content": response.rawContent])
+                messages.append(["role": "assistant", "content": response.rawContent])
 
-            if response.toolUses.isEmpty {
-                let reply = response.textBlocks.joined(separator: "\n").nonEmpty ?? "Done."
-                if !dryRun {
-                    memory.append(messages: Array(messages[newTurnStartIndex...]))
-                    logActions(actions)
+                if response.toolUses.isEmpty {
+                    let reply = response.textBlocks.joined(separator: "\n").nonEmpty ?? "Done."
+                    if !dryRun {
+                        memory.append(messages: Array(messages[newTurnStartIndex...]))
+                        logActions(actions)
+                    }
+                    return RunOutcome(reply: reply, actions: actions)
                 }
-                return RunOutcome(reply: reply, actions: actions)
-            }
 
-            var toolResults: [[String: Any]] = []
-            for use in response.toolUses {
-                onToolCall(use.name, use.input)
-                let resultText: String
-                do {
-                    resultText = try await NotionTools.execute(
-                        name: use.name,
-                        input: use.input,
-                        client: notion,
-                        defaultParentPageId: defaultParentPageId.flatMap(NotionClient.normalizePageId),
-                        transcript: transcript,
-                        approver: approver,
-                        actions: &actions
-                    )
-                } catch {
-                    resultText = "Error: \(error.localizedDescription)"
+                var toolResults: [[String: Any]] = []
+                for use in response.toolUses {
+                    onToolCall(use.name, use.input)
+                    let resultText: String
+                    do {
+                        resultText = try await NotionTools.execute(
+                            name: use.name,
+                            input: use.input,
+                            client: notion,
+                            defaultParentPageId: defaultParentPageId.flatMap(NotionClient.normalizePageId),
+                            transcript: transcript,
+                            approver: approver,
+                            actions: &actions
+                        )
+                    } catch {
+                        // Auth failures must reach AppState's token
+                        // refresh-and-retry layer; every other tool error goes
+                        // back to Claude as text.
+                        if Self.isAuthToolError(error) { throw error }
+                        resultText = "Error: \(error.localizedDescription)"
+                    }
+                    toolResults.append([
+                        "type": "tool_result",
+                        "tool_use_id": use.id,
+                        "content": resultText,
+                    ])
                 }
-                toolResults.append([
-                    "type": "tool_result",
-                    "tool_use_id": use.id,
-                    "content": resultText,
-                ])
+                messages.append(["role": "user", "content": toolResults])
             }
-            messages.append(["role": "user", "content": toolResults])
+        } catch {
+            // A turn can fail after writes already landed (e.g. an append
+            // succeeded, then the follow-up Claude call threw). Log them so
+            // Undo/History still see them, and hand them to the caller so it
+            // can avoid re-running a turn whose writes already happened.
+            if !dryRun { logActions(actions) }
+            throw TurnError(underlying: error, completedActions: actions)
         }
 
         memory.append(messages: Array(messages[newTurnStartIndex...]))
