@@ -64,15 +64,21 @@ final class LiveStatusHUDController: ObservableObject {
 
     private func presentIfNeeded() {
         if panel == nil { present() }
-        resizeToFit()
     }
 
     private func present() {
         let host = NSHostingController(rootView: AnyView(LiveStatusHUDView().environmentObject(self)))
         self.host = host
 
+        var contentRect = NSRect(x: 0, y: 0, width: Self.width, height: 80)
+        if let screen = NSScreen.main {
+            contentRect.origin = CGPoint(
+                x: screen.visibleFrame.midX - contentRect.width / 2,
+                y: screen.visibleFrame.maxY - contentRect.height - 24
+            )
+        }
         let p = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 80),
+            contentRect: contentRect,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -89,22 +95,18 @@ final class LiveStatusHUDController: ObservableObject {
         panel = p
     }
 
-    /// Resize the panel to the SwiftUI content's natural height, keeping it
-    /// pinned to the top-center of the screen.
-    private func resizeToFit() {
-        guard let panel, let host else { return }
-        host.view.layoutSubtreeIfNeeded()
-        var size = host.view.fittingSize
-        size.width = Self.width
-        guard size.height > 0 else { return }
-        var origin = panel.frame.origin
+    /// Called by the SwiftUI content whenever its natural size changes.
+    /// Resizes the panel to fit, pinned to the top-center of the screen.
+    func contentSizeDidChange(_ size: CGSize) {
+        guard let panel, size.height > 0, size.width > 0 else { return }
+        var frame = NSRect(origin: panel.frame.origin, size: size)
         if let screen = NSScreen.main {
-            origin = CGPoint(
+            frame.origin = CGPoint(
                 x: screen.visibleFrame.midX - size.width / 2,
                 y: screen.visibleFrame.maxY - size.height - 24
             )
         }
-        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        panel.setFrame(frame, display: true)
     }
 
     private func dismiss() {
@@ -138,6 +140,16 @@ private struct LiveStatusHUDView: View {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.primary.opacity(0.08), lineWidth: 1)
         )
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(key: HUDSizeKey.self, value: geo.size)
+            }
+        )
+        .onPreferenceChange(HUDSizeKey.self) { size in
+            Task { @MainActor in
+                LiveStatusHUDController.shared.contentSizeDidChange(size)
+            }
+        }
     }
 
     private func listening(transcript: String, context: String?) -> some View {
@@ -195,6 +207,15 @@ private struct LiveStatusHUDView: View {
                 .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// Reports the HUD content's natural size up to the controller so the panel
+/// can track it.
+private struct HUDSizeKey: PreferenceKey {
+    static var defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        value = nextValue()
     }
 }
 
