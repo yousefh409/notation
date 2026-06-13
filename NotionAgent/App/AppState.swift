@@ -90,6 +90,10 @@ final class AppState: ObservableObject {
     /// In-flight browser-based Notion connect flow, kept so the UI can cancel it.
     private var notionConnectTask: Task<Void, Never>?
 
+    /// Identifies the turn the in-flight screenshot capture belongs to, so a
+    /// slow capture can't land its image in a later turn's context.
+    private var screenshotTurn: UUID?
+
     private init() {
         if credentialsMode == .vendo, Keychain.get(Keychain.Key.vendoAPIKey) != nil {
             let workspace = Keychain.get(Keychain.Key.vendoWorkspaceName)
@@ -246,6 +250,18 @@ final class AppState: ObservableObject {
         errorMessage = nil
         dryRunThisTurn = dryRun
         lastContext = capture.grabFromFrontmostApp()
+        // The window screenshot is captured concurrently: blocking here on
+        // ScreenCaptureKit (an IPC round trip, 100 ms–2 s) would freeze the
+        // main actor and delay the microphone start, losing the user's first
+        // words. The image merges into lastContext before runAgent reads it
+        // at hotkey release.
+        let turn = UUID()
+        screenshotTurn = turn
+        Task { [weak self] in
+            guard let shot = await ScreenshotCapture.focusedWindowBase64() else { return }
+            guard let self, self.screenshotTurn == turn else { return }
+            self.lastContext?.screenshotPNGBase64 = shot
+        }
         let routeLabel = routingLabelForTurn()
         status = [
             dryRun ? "Listening… (dry run)" : "Listening…",

@@ -57,9 +57,9 @@ final class ContextCapture {
             ctx.clipboardText = clip
         }
 
-        // Screenshot of the focused window for Claude vision. Done last so a failure
-        // here (missing Screen Recording permission) doesn't drop the textual context.
-        ctx.screenshotPNGBase64 = ScreenshotCapture.focusedWindowBase64()
+        // The window screenshot is NOT captured here: ScreenCaptureKit is an
+        // IPC round trip (100 ms–2 s) that would block the caller's thread.
+        // AppState kicks it off concurrently and merges it into the context.
 
         return ctx
     }

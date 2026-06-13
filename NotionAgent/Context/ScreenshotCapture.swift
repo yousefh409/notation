@@ -12,42 +12,22 @@ enum ScreenshotCapture {
 
     /// Full pipeline: grab focused window → downscale → PNG → base64.
     /// Returns nil if no window is readable or permission is missing.
-    static func focusedWindowBase64(maxDimension: CGFloat = 1280) -> String? {
-        guard let cg = focusedWindowImage() else { return nil }
+    ///
+    /// Async on purpose: SCShareableContent enumeration + the capture itself
+    /// are IPC round trips that routinely take 100 ms–1 s. The hotkey path
+    /// (AppState.handleHotkeyPressed) runs this concurrently and merges the
+    /// result into the captured context, so the main actor — and the
+    /// microphone start — is never blocked on it.
+    static func focusedWindowBase64(maxDimension: CGFloat = 1280) async -> String? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
+        let windowID = frontmostWindowID(for: pid)
+        guard let cg = await captureImage(windowID: windowID) else { return nil }
         let resized = downscale(cg, maxDimension: maxDimension) ?? cg
         guard let png = pngData(from: resized) else { return nil }
         return png.base64EncodedString()
     }
 
-    /// Raw CGImage of the frontmost window (or nil).
-    ///
-    /// Synchronous bridge over ScreenCaptureKit's async API. The caller
-    /// (ContextCapture, invoked from AppState on the main thread when the hotkey
-    /// fires) is synchronous, so we block on a semaphore with a bounded timeout:
-    /// a capture normally completes well under a second; if ScreenCaptureKit
-    /// stalls (e.g. permission prompt) we give up and return nil rather than
-    /// hanging the caller. The SCK work runs on the cooperative pool and never
-    /// touches the main actor, so blocking here cannot deadlock.
-    static func focusedWindowImage() -> CGImage? {
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
-        let windowID = frontmostWindowID(for: pid)
-
-        let box = ImageBox()
-        let done = DispatchSemaphore(value: 0)
-        Task.detached(priority: .userInitiated) {
-            box.image = await captureImage(windowID: windowID)
-            done.signal()
-        }
-        guard done.wait(timeout: .now() + 2.0) == .success else { return nil }
-        return box.image
-    }
-
     // MARK: - ScreenCaptureKit
-
-    /// CGImage is immutable; access is ordered by the semaphore.
-    private final class ImageBox: @unchecked Sendable {
-        var image: CGImage?
-    }
 
     /// Captures the given window via SCScreenshotManager, falling back to the
     /// main display when the window can't be matched in shareable content.
