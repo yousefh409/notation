@@ -1,6 +1,9 @@
 # Xcode
 build/
 DerivedData/
+
+# Packaging output (scripts/package.sh)
+dist/
 *.xcodeproj/
 *.xcworkspace/
 xcuserdata/
