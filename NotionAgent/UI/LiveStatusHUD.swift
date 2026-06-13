@@ -160,7 +160,9 @@ private struct LiveStatusHUDView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(6)
             } else {
-                Text("Speak now — release \(AppState.shared.hotkeyDisplayName) to send.")
+                Text(AppState.shared.toggleRecording
+                     ? "Speak now — tap \(AppState.shared.hotkeyDisplayName) again to send."
+                     : "Speak now — release \(AppState.shared.hotkeyDisplayName) to send.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -128,7 +128,9 @@ struct MenuBarView: View {
                 }
             }
 
-            Text("Hold \(state.hotkeyDisplayName) to talk. \(state.dryRunHotkeyDisplayName) for a dry-run preview. ⌥1…⌥5 for favorites.")
+            Text(state.toggleRecording
+                 ? "Tap \(state.hotkeyDisplayName) to start and stop. \(state.dryRunHotkeyDisplayName) for a dry-run preview. ⌥1…⌥5 for favorites."
+                 : "Hold \(state.hotkeyDisplayName) to talk. \(state.dryRunHotkeyDisplayName) for a dry-run preview. ⌥1…⌥5 for favorites.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 

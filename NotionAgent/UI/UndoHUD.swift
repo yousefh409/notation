@@ -103,11 +103,12 @@ private struct UndoHUDView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.red)
-            // Esc dismisses the HUD without undoing; the action stays put.
+        }
+        // Esc dismisses the HUD without undoing; the action stays put.
+        .background {
             Button("Dismiss", action: onDismiss)
                 .keyboardShortcut(.cancelAction)
                 .hidden()
-                .frame(width: 0)
                 .accessibilityHidden(true)
         }
         .padding(.horizontal, 14)

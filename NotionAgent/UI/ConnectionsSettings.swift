@@ -16,6 +16,7 @@ struct ConnectionsSettings: View {
     @State private var advancedExpanded = false
     @State private var anthropicSaved = false
     @State private var notionCredsSaved = false
+    @State private var confirmingDisconnect = false
 
     private static let vendoHome = URL(string: "https://vendo.run")!
     private static let vendoBilling = URL(string: "https://vendo.run/billing")!
@@ -134,10 +135,19 @@ struct ConnectionsSettings: View {
                         .font(.caption)
                 }
                 Spacer()
-                Button("Disconnect…", role: .destructive) { state.disconnectVendo() }
+                Button("Disconnect…", role: .destructive) { confirmingDisconnect = true }
             }
         }
         .padding(.vertical, 4)
+        .confirmationDialog(
+            "Disconnect Vendo?",
+            isPresented: $confirmingDisconnect,
+            titleVisibility: .visible
+        ) {
+            Button("Disconnect", role: .destructive) { state.disconnectVendo() }
+        } message: {
+            Text("This removes the saved Vendo key and managed Notion access from this Mac. Your Vendo account itself is untouched.")
+        }
     }
 
     private var activeBadge: some View {
