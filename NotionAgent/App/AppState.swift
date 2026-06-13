@@ -31,6 +31,11 @@ final class AppState: ObservableObject {
     @Published var appRoutes: [AppRouteRule] = AppRoutesStore.load()
     @Published var credentialsMode: CredentialsMode = CredentialsMode.current()
     @Published var vendoConnectionState: VendoConnectionState = .notConnected
+    /// Message from a failed browser-based Notion connect, shown on the
+    /// Notion row. Kept separate from `vendoConnectionState` because the
+    /// Vendo key is still saved and valid when the Notion step fails — the
+    /// card must stay connected and the Connect button available for retry.
+    @Published var notionConnectError: String?
     /// Which Settings tab is showing — lets onboarding buttons jump tabs.
     @Published var settingsTab: SettingsTab = .welcome
 
@@ -616,24 +621,38 @@ final class AppState: ObservableObject {
     /// Opens Vendo's hosted Notion connect page in the browser and polls until
     /// the connection completes, then stores tokens + workspace name.
     func connectNotionViaVendo() async {
+        notionConnectError = nil
         do {
             let service = try activeVendoService()
             let url = try await service.connectURL(slug: "notion")
+            // A flow superseded/cancelled while fetching the URL must not
+            // open a browser tab or claim the UI.
+            try Task.checkCancellation()
             vendoConnectionState = .awaitingNotion
             NSWorkspace.shared.open(url)
             let connection = try await service.waitForConnection(slug: "notion")
+            // Cancel/disconnect may have raced the browser flow — completing
+            // now would re-write credentials the user just removed.
+            guard !Task.isCancelled, credentialsMode == .vendo else { return }
             await service.refreshTokens()
             Keychain.set(connection.displayName, for: Keychain.Key.vendoWorkspaceName)
             isAuthenticatedWithNotion = Keychain.get(Keychain.Key.vendoNotionToken) != nil
             workspaceName = connection.displayName
             vendoConnectionState = .connected(workspace: connection.displayName)
+        } catch VendoServiceError.missingKey {
+            // No saved key — the card legitimately returns to the prompt.
+            vendoConnectionState = .error(VendoServiceError.missingKey.localizedDescription)
         } catch {
-            if error is CancellationError || Task.isCancelled {
-                // User cancelled from the UI — back to "Vendo connected, Notion pending".
-                vendoConnectionState = .connected(workspace: nil)
-            } else {
-                vendoConnectionState = .error(error.localizedDescription)
-            }
+            // A cancelled flow no longer owns the UI — whoever cancelled it
+            // (Cancel button, a newer connect, disconnect) already set the
+            // state it wants, so don't overwrite it.
+            if error is CancellationError || Task.isCancelled { return }
+            // The Vendo key is still saved and valid: a failed or timed-out
+            // Notion connect must not reset the card to the key prompt. Stay
+            // connected and surface the failure on the Notion row, whose
+            // Connect button remains available for retry.
+            vendoConnectionState = .connected(workspace: nil)
+            notionConnectError = error.localizedDescription
         }
     }
 
@@ -643,19 +662,30 @@ final class AppState: ObservableObject {
         notionConnectTask?.cancel()
         notionConnectTask = Task {
             await self.connectNotionViaVendo()
-            self.notionConnectTask = nil
+            // A cancelled flow has been superseded (or explicitly cancelled)
+            // and must not clear a newer flow's handle — that would break the
+            // newer flow's Cancel button.
+            if !Task.isCancelled { self.notionConnectTask = nil }
         }
     }
 
-    /// Cancels a pending browser-based Notion connect flow.
+    /// Cancels a pending browser-based Notion connect flow. The cancelled
+    /// task itself never touches UI state (it may already have been
+    /// superseded), so the card is reset here.
     func cancelNotionConnect() {
         notionConnectTask?.cancel()
         notionConnectTask = nil
+        if vendoConnectionState == .awaitingNotion {
+            vendoConnectionState = .connected(workspace: nil)
+        }
     }
 
     /// Switches the active credential source to manual (BYOK) keys without
     /// touching stored Vendo credentials.
     func activateManualMode() {
+        // A pending Notion connect is moot in manual mode — and its later
+        // completion must not write Vendo state over the manual setup.
+        cancelNotionConnect()
         CredentialsMode.set(.manual)
         credentialsMode = .manual
         isAuthenticatedWithNotion = Keychain.get(Keychain.Key.notionAccessToken) != nil
@@ -667,6 +697,7 @@ final class AppState: ObservableObject {
         guard Keychain.get(Keychain.Key.vendoAPIKey) != nil else { return }
         CredentialsMode.set(.vendo)
         credentialsMode = .vendo
+        notionConnectError = nil
         let workspace = Keychain.get(Keychain.Key.vendoWorkspaceName)
         isAuthenticatedWithNotion = Keychain.get(Keychain.Key.vendoNotionToken) != nil
         workspaceName = (isAuthenticatedWithNotion ? workspace : nil) ?? ""
@@ -682,12 +713,16 @@ final class AppState: ObservableObject {
 
     /// Clears all Vendo credentials and falls back to manual mode.
     func disconnectVendo() {
+        // A pending browser connect would otherwise complete later and
+        // silently re-write the credentials being removed here.
+        cancelNotionConnect()
         VendoService.clearStoredCredentials()
         UserDefaults.standard.removeObject(forKey: Self.vendoAPIBaseDefaultsKey)
         CredentialsMode.set(.manual)
         credentialsMode = .manual
         vendoService = nil
         vendoConnectionState = .notConnected
+        notionConnectError = nil
         isAuthenticatedWithNotion = Keychain.get(Keychain.Key.notionAccessToken) != nil
         workspaceName = Keychain.get(Keychain.Key.notionWorkspaceName) ?? ""
     }

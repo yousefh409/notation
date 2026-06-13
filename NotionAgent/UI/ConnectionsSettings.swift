@@ -190,6 +190,14 @@ struct ConnectionsSettings: View {
                 Text(notionSubtitle(for: display))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                // A failed/timed-out browser connect surfaces here so the
+                // Vendo card stays connected and Connect remains for retry.
+                if state.credentialsMode == .vendo, let connectError = state.notionConnectError {
+                    Text(connectError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer()
             switch display {
