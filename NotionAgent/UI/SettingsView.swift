@@ -1,51 +1,80 @@
 import SwiftUI
 
+/// The five Settings tabs. AppState holds the selection so step buttons in
+/// Welcome (and first-launch onboarding) can jump straight to the right tab.
+enum SettingsTab: Hashable {
+    case welcome
+    case connections
+    case agent
+    case capture
+    case history
+}
+
 struct SettingsView: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
-        TabView {
-            GettingStartedSettings().environmentObject(state)
-                .tabItem { Label("Start here", systemImage: "sparkles") }
-            ConnectionsSettings().environmentObject(state)
+        TabView(selection: $state.settingsTab) {
+            WelcomeSettings()
+                .tabItem { Label("Welcome", systemImage: "sparkles") }
+                .tag(SettingsTab.welcome)
+            ConnectionsSettings()
                 .tabItem { Label("Connections", systemImage: "person.crop.circle") }
-            agentTab.tabItem { Label("Agent", systemImage: "slider.horizontal.3") }
-            FavoritesSettings().environmentObject(state)
-                .tabItem { Label("Favorites", systemImage: "star") }
-            RoutingSettings().environmentObject(state)
-                .tabItem { Label("Routing", systemImage: "arrow.triangle.branch") }
-            HistorySettings().environmentObject(state)
+                .tag(SettingsTab.connections)
+            agentTab
+                .tabItem { Label("Agent", systemImage: "slider.horizontal.3") }
+                .tag(SettingsTab.agent)
+            CaptureSettings()
+                .tabItem { Label("Capture", systemImage: "mic") }
+                .tag(SettingsTab.capture)
+            HistorySettings()
                 .tabItem { Label("History", systemImage: "clock") }
-            permissionsTab.tabItem { Label("Permissions", systemImage: "lock.shield") }
+                .tag(SettingsTab.history)
         }
-        .frame(width: 560, height: 480)
-        .padding(20)
+        .frame(width: 640, height: 520)
+    }
+
+    // MARK: - Agent
+
+    /// Known model choices. If the persisted tag isn't one of them (e.g. set
+    /// by an older build), it is surfaced as a "Custom" entry instead of the
+    /// picker silently showing nothing.
+    static func modelOptions(including current: String) -> [(label: String, tag: String)] {
+        var options: [(label: String, tag: String)] = [
+            ("Opus 4.7 (smartest, slower)", "claude-opus-4-7"),
+            ("Sonnet 4.6 (balanced — default)", "claude-sonnet-4-6"),
+            ("Haiku 4.5 (fastest, cheapest)", "claude-haiku-4-5-20251001"),
+        ]
+        if !current.isEmpty, !options.contains(where: { $0.tag == current }) {
+            options.append(("Custom: \(current)", current))
+        }
+        return options
     }
 
     private var agentTab: some View {
         Form {
-            Section("Default parent page") {
+            Section("Default page") {
                 HStack {
                     TextField("Notion page URL or ID", text: $state.defaultParentPageId)
                     NotionPagePickerButton { id, _, url in
                         state.defaultParentPageId = url.isEmpty ? id : url
                     }
                 }
-                Text("New pages will be created as children of this page by default. Paste a page URL or pick one from your workspace.")
+                Text("New pages are created as children of this page unless a favorite or routing rule says otherwise. Paste a URL or browse your workspace.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Model") {
                 Picker("Claude model", selection: $state.claudeModel) {
-                    Text("Opus 4.7 (smartest, slower)").tag("claude-opus-4-7")
-                    Text("Sonnet 4.6 (balanced — default)").tag("claude-sonnet-4-6")
-                    Text("Haiku 4.5 (fastest, cheapest)").tag("claude-haiku-4-5-20251001")
+                    ForEach(Self.modelOptions(including: state.claudeModel), id: \.tag) { option in
+                        Text(option.label).tag(option.tag)
+                    }
                 }
                 .pickerStyle(.menu)
                 Text("Tool-use quality is strong on all three; pick Haiku if you mostly do quick captures, Opus for complex multi-step edits.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Global instructions (NOTION.md)") {
-                Text("A markdown file the agent reads on every turn. Use it to describe conventions, default formats, or anything that should apply workspace-wide.")
+                Text("A markdown file the agent reads on every turn. Use it for conventions, default formats, or anything workspace-wide.")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Text(state.instructionsFileURL.path)
@@ -56,22 +85,22 @@ struct SettingsView: View {
                     Spacer()
                     Button("Edit NOTION.md") { state.openInstructionsFile() }
                 }
-                Text("Tip: to give a single page its own rules, add a toggle block titled \"🤖 Agent instructions\" at the top of that page.")
+                Text("Tip: to give a single page its own rules, add a toggle block titled \u{201C}🤖 Agent instructions\u{201D} at the top of that page.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Speed vs. smarts") {
                 Toggle("Quick-capture mode — skip Claude, dump transcript as a bullet", isOn: $state.quickCaptureMode)
-                Text("Fastest possible capture: no tool use, no reasoning. Goes straight to the default parent (or the favorite you triggered).")
+                Text("Fastest possible capture: no tool use, no reasoning. Goes straight to the default page (or the favorite you triggered).")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("Tip: ⌃⌥R clears conversation memory from anywhere, no menu bar needed.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Safety") {
                 Toggle("Confirmation mode — ask before every Notion write", isOn: $state.confirmationMode)
-                Text("When on, every create/append triggers a modal you must approve. Off by default; the 5-second Undo HUD is the usual safety net.")
+                Text("When on, every create/append shows a modal you must approve. Off by default — the \(Int(state.undoWindowSeconds))-second Undo HUD is the usual safety net.")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    Text("Undo HUD window")
+                    Text("Undo window")
                     Slider(value: $state.undoWindowSeconds, in: 2...15, step: 1) {
                         EmptyView()
                     }
@@ -81,78 +110,10 @@ struct SettingsView: View {
                 }
             }
             Section("Conversation memory") {
-                Text("Recent turns carry across hotkey presses. Claude decides what's relevant — age is a hint, not a cutoff. Reset from the menu bar.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("Recording") {
-                HStack {
-                    Text("Hotkey")
-                    Spacer()
-                    HotkeyRecorder(
-                        keyCode: Binding(
-                            get: { UInt16(state.hotkeyKeyCode) },
-                            set: { state.hotkeyKeyCode = Int($0) }
-                        ),
-                        flagsRaw: Binding(
-                            get: { UInt(state.hotkeyFlagsRaw) },
-                            set: { state.hotkeyFlagsRaw = Int($0) }
-                        )
-                    )
-                    Button("Reset") { state.resetHotkeyToDefault() }
-                }
-                Text("Hold Shift alongside your hotkey (e.g. ⇧⌥Space) for a dry-run preview.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Toggle("Tap-to-toggle recording (instead of hold-to-talk)", isOn: $state.toggleRecording)
-                Toggle("Play subtle earcons on start / stop", isOn: $state.earconsEnabled)
-                Text("Must also grant Accessibility in System Settings for the hotkey to work in other apps.")
+                Text("Recent turns carry across hotkey presses. Claude decides what's relevant — age is a hint, not a cutoff. Reset from the menu bar or with ⌃⌥R.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-    }
-
-    private var permissionsTab: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Notion Agent needs three system permissions:").font(.headline)
-
-            permissionRow(
-                title: "Microphone",
-                detail: "Used while you hold the push-to-talk key.",
-                openURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
-            )
-            permissionRow(
-                title: "Speech Recognition",
-                detail: "On-device transcription of your voice notes.",
-                openURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
-            )
-            permissionRow(
-                title: "Accessibility",
-                detail: "Reads the current selection from the frontmost app. Toggle ON for Notion Agent.",
-                openURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-            )
-            permissionRow(
-                title: "Automation (Apple Events)",
-                detail: "Queries the frontmost Chrome/Safari tab for URL, title, and selection.",
-                openURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
-            )
-            permissionRow(
-                title: "Screen Recording",
-                detail: "Captures a screenshot of the focused window so the agent can see diagrams and layouts (sent as vision input to Claude, never stored).",
-                openURL: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-            )
-            Spacer()
-        }
-    }
-
-    private func permissionRow(title: String, detail: String, openURL: String) -> some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading) {
-                Text(title).font(.body.bold())
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Open") {
-                if let url = URL(string: openURL) { NSWorkspace.shared.open(url) }
-            }
-        }
+        .formStyle(.grouped)
     }
 }

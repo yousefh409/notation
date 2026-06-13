@@ -13,50 +13,59 @@ struct RoutingSettings: View {
             Text("Route notes to different pages based on which app is frontmost. First rule whose pattern appears in the app's bundle ID or name wins.")
                 .font(.caption).foregroundStyle(.secondary)
 
-            List {
-                ForEach($rules) { $rule in
-                    HStack(spacing: 8) {
-                        TextField("Slack", text: $rule.pattern)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: 120)
-                            .help("Substring of bundle ID (e.g. com.tinyspeck) or app name (e.g. Slack)")
-                        TextField("Label", text: $rule.title)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: 140)
-                        TextField("Notion page URL or ID", text: Binding(
-                            get: { rule.pageUrl ?? rule.pageId },
-                            set: { newVal in
-                                let trimmed = newVal.trimmingCharacters(in: .whitespaces)
-                                rule.pageId = Self.extractPageId(from: trimmed) ?? trimmed
-                                rule.pageUrl = trimmed.lowercased().hasPrefix("http") ? trimmed : nil
-                            }
-                        ))
-                            .textFieldStyle(.roundedBorder)
-                        NotionPagePickerButton { id, title, url in
-                            rule.pageId = id
-                            rule.pageUrl = url.isEmpty ? nil : url
-                            if rule.title.isEmpty { rule.title = title }
-                        }
-                    }
-                }
-                .onDelete { offsets in rules.remove(atOffsets: offsets) }
+            if rules.isEmpty {
+                Text("No rules yet. Add one to send, say, everything captured while Slack is frontmost to a specific page.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .padding(.vertical, 4)
             }
-            .frame(minHeight: 180)
+
+            ForEach($rules) { $rule in
+                HStack(spacing: 8) {
+                    TextField("Slack", text: $rule.pattern)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 120)
+                        .help("Substring of bundle ID (e.g. com.tinyspeck) or app name (e.g. Slack)")
+                    TextField("Label", text: $rule.title)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 140)
+                    TextField("Notion page URL or ID", text: Binding(
+                        get: { rule.pageUrl ?? rule.pageId },
+                        set: { newVal in
+                            let trimmed = newVal.trimmingCharacters(in: .whitespaces)
+                            rule.pageId = Self.extractPageId(from: trimmed) ?? trimmed
+                            rule.pageUrl = trimmed.lowercased().hasPrefix("http") ? trimmed : nil
+                        }
+                    ))
+                        .textFieldStyle(.roundedBorder)
+                    NotionPagePickerButton { id, title, url in
+                        rule.pageId = id
+                        rule.pageUrl = url.isEmpty ? nil : url
+                        if rule.title.isEmpty { rule.title = title }
+                    }
+                    Button {
+                        rules.removeAll { $0.id == rule.id }
+                    } label: { Image(systemName: "minus.circle.fill") }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .help("Delete this rule")
+                        .accessibilityLabel("Delete rule \(rule.title.isEmpty ? rule.pattern : rule.title)")
+                }
+            }
 
             HStack {
                 Button { rules.append(AppRouteRule(pattern: "", title: "", pageId: "")) } label: {
                     Label("Add rule", systemImage: "plus")
                 }
-                Spacer()
+                Button("Save rules") { save() }
                 if let msg = saveConfirmation {
                     Text(msg).font(.caption).foregroundStyle(.green)
                 }
-                Button("Save") { save() }.keyboardShortcut(.defaultAction)
+                Spacer()
             }
 
             Text("Tip: a favorite hotkey (⌥1…⌥5) always overrides a routing rule.")
                 .font(.caption).foregroundStyle(.secondary)
-            Spacer()
         }
         .onAppear { rules = state.appRoutes }
     }

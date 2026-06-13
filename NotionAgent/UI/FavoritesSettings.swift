@@ -18,7 +18,7 @@ struct FavoritesSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Hold ⌥1…⌥5 to record straight to a favorite page. ⇧⌥N for dry-run preview.")
+            Text("Hold ⌥1…⌥5 to record straight to a favorite page. Add Shift (⇧⌥1…⇧⌥5) for a dry-run preview.")
                 .font(.caption).foregroundStyle(.secondary)
 
             ForEach($rows) { $row in
@@ -47,20 +47,19 @@ struct FavoritesSettings: View {
                         .buttonStyle(.borderless)
                         .foregroundStyle(.secondary)
                         .help("Clear this slot")
+                        .accessibilityLabel("Clear slot \(row.slot)")
                 }
             }
 
             HStack {
-                Button("Save") { save() }.keyboardShortcut(.defaultAction)
+                Button("Save favorites") { save() }
                 if let msg = saveConfirmation {
                     Text(msg).font(.caption).foregroundStyle(.green)
                 }
                 Spacer()
+                Text("Paste a page URL; the ID is extracted automatically.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-
-            Text("Paste a page URL; the ID will be extracted automatically.")
-                .font(.caption).foregroundStyle(.secondary)
-            Spacer()
         }
         .onAppear { load() }
     }

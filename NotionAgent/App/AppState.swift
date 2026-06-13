@@ -31,6 +31,8 @@ final class AppState: ObservableObject {
     @Published var appRoutes: [AppRouteRule] = AppRoutesStore.load()
     @Published var credentialsMode: CredentialsMode = CredentialsMode.current()
     @Published var vendoConnectionState: VendoConnectionState = .notConnected
+    /// Which Settings tab is showing — lets onboarding buttons jump tabs.
+    @Published var settingsTab: SettingsTab = .welcome
 
     // User settings (persisted in UserDefaults)
     @AppStorage("defaultParentPageId") var defaultParentPageId: String = ""
