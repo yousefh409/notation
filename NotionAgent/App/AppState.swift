@@ -80,6 +80,9 @@ final class AppState: ObservableObject {
     /// or when no key is saved.
     private var vendoService: VendoService?
 
+    /// In-flight browser-based Notion connect flow, kept so the UI can cancel it.
+    private var notionConnectTask: Task<Void, Never>?
+
     private init() {
         if credentialsMode == .vendo, Keychain.get(Keychain.Key.vendoAPIKey) != nil {
             let workspace = Keychain.get(Keychain.Key.vendoWorkspaceName)
@@ -616,8 +619,56 @@ final class AppState: ObservableObject {
             workspaceName = connection.displayName
             vendoConnectionState = .connected(workspace: connection.displayName)
         } catch {
-            vendoConnectionState = .error(error.localizedDescription)
+            if error is CancellationError || Task.isCancelled {
+                // User cancelled from the UI — back to "Vendo connected, Notion pending".
+                vendoConnectionState = .connected(workspace: nil)
+            } else {
+                vendoConnectionState = .error(error.localizedDescription)
+            }
         }
+    }
+
+    /// Kicks off `connectNotionViaVendo()` in a tracked task so the UI can
+    /// offer a cancel while the browser flow is pending.
+    func startNotionConnect() {
+        notionConnectTask?.cancel()
+        notionConnectTask = Task {
+            await self.connectNotionViaVendo()
+            self.notionConnectTask = nil
+        }
+    }
+
+    /// Cancels a pending browser-based Notion connect flow.
+    func cancelNotionConnect() {
+        notionConnectTask?.cancel()
+        notionConnectTask = nil
+    }
+
+    /// Switches the active credential source to manual (BYOK) keys without
+    /// touching stored Vendo credentials.
+    func activateManualMode() {
+        CredentialsMode.set(.manual)
+        credentialsMode = .manual
+        isAuthenticatedWithNotion = Keychain.get(Keychain.Key.notionAccessToken) != nil
+        workspaceName = Keychain.get(Keychain.Key.notionWorkspaceName) ?? ""
+    }
+
+    /// Switches back to Vendo-managed credentials. No-op when no Vendo key is saved.
+    func activateVendoMode() {
+        guard Keychain.get(Keychain.Key.vendoAPIKey) != nil else { return }
+        CredentialsMode.set(.vendo)
+        credentialsMode = .vendo
+        let workspace = Keychain.get(Keychain.Key.vendoWorkspaceName)
+        isAuthenticatedWithNotion = Keychain.get(Keychain.Key.vendoNotionToken) != nil
+        workspaceName = (isAuthenticatedWithNotion ? workspace : nil) ?? ""
+        vendoConnectionState = .connected(workspace: isAuthenticatedWithNotion ? workspace : nil)
+        Task { await refreshVendoTokens() }
+    }
+
+    /// Wipes the persisted action history (History tab → Clear).
+    func clearActionHistory() {
+        ActionLog().clear()
+        objectWillChange.send()
     }
 
     /// Clears all Vendo credentials and falls back to manual mode.

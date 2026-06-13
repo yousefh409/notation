@@ -3,15 +3,12 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var state: AppState
 
-    @State private var anthropicKey: String = Keychain.get(Keychain.Key.anthropicAPIKey) ?? ""
-    @State private var notionClientId: String = Keychain.get(Keychain.Key.notionClientId) ?? ""
-    @State private var notionClientSecret: String = Keychain.get(Keychain.Key.notionClientSecret) ?? ""
-
     var body: some View {
         TabView {
             GettingStartedSettings().environmentObject(state)
                 .tabItem { Label("Start here", systemImage: "sparkles") }
-            accountsTab.tabItem { Label("Accounts", systemImage: "person.crop.circle") }
+            ConnectionsSettings().environmentObject(state)
+                .tabItem { Label("Connections", systemImage: "person.crop.circle") }
             agentTab.tabItem { Label("Agent", systemImage: "slider.horizontal.3") }
             FavoritesSettings().environmentObject(state)
                 .tabItem { Label("Favorites", systemImage: "star") }
@@ -23,46 +20,6 @@ struct SettingsView: View {
         }
         .frame(width: 560, height: 480)
         .padding(20)
-    }
-
-    private var accountsTab: some View {
-        Form {
-            Section("Anthropic") {
-                SecureField("API key (sk-ant-…)", text: $anthropicKey)
-                    .onSubmit { Keychain.set(anthropicKey, for: Keychain.Key.anthropicAPIKey) }
-                Button("Save key") {
-                    Keychain.set(anthropicKey, for: Keychain.Key.anthropicAPIKey)
-                }
-            }
-
-            Section("Notion Integration (public OAuth)") {
-                Text("Register a public integration at notion.so/my-integrations, then paste its credentials here.")
-                    .font(.caption).foregroundStyle(.secondary)
-                TextField("Client ID", text: $notionClientId)
-                SecureField("Client Secret", text: $notionClientSecret)
-                HStack {
-                    Text("Redirect URI:")
-                    Text("http://localhost:\(state.redirectPort)/callback")
-                        .textSelection(.enabled)
-                        .font(.system(.body, design: .monospaced))
-                }
-                Button("Save credentials") {
-                    Keychain.set(notionClientId, for: Keychain.Key.notionClientId)
-                    Keychain.set(notionClientSecret, for: Keychain.Key.notionClientSecret)
-                }
-
-                if state.isAuthenticatedWithNotion {
-                    HStack {
-                        Text("Connected to \(state.workspaceName)").foregroundStyle(.green)
-                        Spacer()
-                        Button("Sign out") { state.signOutOfNotion() }
-                    }
-                } else {
-                    Button("Sign in to Notion") { state.signInToNotion() }
-                        .disabled(notionClientId.isEmpty || notionClientSecret.isEmpty)
-                }
-            }
-        }
     }
 
     private var agentTab: some View {

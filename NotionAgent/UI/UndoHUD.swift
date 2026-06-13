@@ -103,15 +103,16 @@ private struct UndoHUDView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.red)
-            .keyboardShortcut(.cancelAction)
+            // Esc dismisses the HUD without undoing; the action stays put.
+            Button("Dismiss", action: onDismiss)
+                .keyboardShortcut(.cancelAction)
+                .hidden()
+                .frame(width: 0)
+                .accessibilityHidden(true)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-        )
         .overlay(alignment: .bottom) {
             GeometryReader { geo in
                 Rectangle()
@@ -120,6 +121,13 @@ private struct UndoHUDView: View {
             }
             .frame(height: 2)
         }
+        // Clip after the progress overlay so the bar follows the card's
+        // rounded corners; the stroke goes on last so it stays crisp.
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
         .onAppear { tick() }
     }
 
