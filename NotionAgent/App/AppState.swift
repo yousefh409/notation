@@ -626,8 +626,13 @@ final class AppState: ObservableObject {
 
     /// Reads the key written by `vendo login` (~/.vendo/config.json) and connects.
     func importVendoKeyFromCLI() async {
-        guard let data = try? Data(contentsOf: VendoService.cliConfigURL),
-              let config = VendoService.parseCLIConfig(data) else {
+        // File I/O happens off the main actor — a slow or cloud-synced home
+        // directory must not stall the UI.
+        let configURL = VendoService.cliConfigURL
+        let data = await Task.detached(priority: .userInitiated) {
+            try? Data(contentsOf: configURL)
+        }.value
+        guard let data, let config = VendoService.parseCLIConfig(data) else {
             vendoConnectionState = .error("No Vendo CLI config found at ~/.vendo/config.json. Run `vendo login` first.")
             return
         }
