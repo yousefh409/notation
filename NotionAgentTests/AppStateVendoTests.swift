@@ -41,6 +41,55 @@ final class AppStateVendoTests: XCTestCase {
         ))
     }
 
+    // MARK: - Vendo API base validation (poisoned CLI config must not redirect traffic)
+
+    func testMissingOrEmptyAPIBaseUsesDefault() {
+        XCTAssertEqual(AppState.validateVendoAPIBase(nil), .useDefault)
+        XCTAssertEqual(AppState.validateVendoAPIBase(""), .useDefault)
+        XCTAssertEqual(AppState.validateVendoAPIBase("   \n"), .useDefault)
+    }
+
+    func testHTTPSVendoRunBasesAreValid() {
+        XCTAssertEqual(AppState.validateVendoAPIBase("https://vendo.run"), .valid("https://vendo.run"))
+        XCTAssertEqual(
+            AppState.validateVendoAPIBase("https://staging.vendo.run"),
+            .valid("https://staging.vendo.run")
+        )
+        XCTAssertEqual(
+            AppState.validateVendoAPIBase("https://api.vendo.run/v2"),
+            .valid("https://api.vendo.run/v2")
+        )
+    }
+
+    func testNonHTTPSOrForeignHostBasesAreRejected() {
+        // Cleartext would expose the Bearer app key on the wire.
+        if case .valid = AppState.validateVendoAPIBase("http://vendo.run") {
+            XCTFail("http base must be rejected")
+        }
+        // Arbitrary hosts would receive the app key on every request.
+        if case .valid = AppState.validateVendoAPIBase("https://evil.example.com") {
+            XCTFail("foreign host must be rejected")
+        }
+        // Suffix tricks: evilvendo.run is not a vendo.run subdomain.
+        if case .valid = AppState.validateVendoAPIBase("https://evilvendo.run") {
+            XCTFail("look-alike host must be rejected")
+        }
+        if case .valid = AppState.validateVendoAPIBase("https://vendo.run.evil.com") {
+            XCTFail("prefix-spoofed host must be rejected")
+        }
+        if case .valid = AppState.validateVendoAPIBase("not a url") {
+            XCTFail("garbage must be rejected")
+        }
+    }
+
+    func testRejectionCarriesReadableReason() {
+        guard case .rejected(let reason) = AppState.validateVendoAPIBase("http://evil.example.com") else {
+            return XCTFail("expected rejection")
+        }
+        XCTAssertTrue(reason.contains("evil.example.com"))
+        XCTAssertTrue(reason.contains("vendo.run"))
+    }
+
     // MARK: - VendoConnectionState
 
     func testVendoConnectionStateEquality() {

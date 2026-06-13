@@ -570,6 +570,32 @@ final class AppState: ObservableObject {
     /// UserDefaults key for the optional Vendo API base override (from the CLI config).
     static let vendoAPIBaseDefaultsKey = "vendoAPIBase"
 
+    /// Outcome of vetting an alternate Vendo API base (from the CLI config).
+    enum VendoAPIBaseValidation: Equatable {
+        /// No override supplied — use the SDK default.
+        case useDefault
+        case valid(String)
+        case rejected(reason: String)
+    }
+
+    /// Every SDK call sends the Vendo app key as a Bearer token to this base,
+    /// and the browser connect URL embeds the key as a query item — so a
+    /// poisoned base (e.g. a tampered ~/.vendo/config.json) would exfiltrate
+    /// the key and capture any key pasted or rotated later. Only https URLs
+    /// on vendo.run (or a subdomain) are trusted.
+    nonisolated static func validateVendoAPIBase(_ apiBase: String?) -> VendoAPIBaseValidation {
+        guard let raw = apiBase?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return .useDefault
+        }
+        guard let url = URL(string: raw),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              host == "vendo.run" || host.hasSuffix(".vendo.run") else {
+            return .rejected(reason: "Refusing Vendo API base \u{201C}\(raw)\u{201D} — only https://…vendo.run is supported.")
+        }
+        return .valid(raw)
+    }
+
     /// Returns the live VendoService, constructing it from the stored key on
     /// first use. Throws when no Vendo key is saved.
     private func activeVendoService() throws -> VendoService {
@@ -577,10 +603,15 @@ final class AppState: ObservableObject {
         guard let key = Keychain.get(Keychain.Key.vendoAPIKey) else {
             throw VendoServiceError.missingKey
         }
-        let service = try VendoService(
-            apiKey: key,
-            apiBase: UserDefaults.standard.string(forKey: Self.vendoAPIBaseDefaultsKey)
-        )
+        // Re-validate the persisted base — a value poisoned after it was
+        // stored must not silently redirect future sessions to another host.
+        var apiBase: String?
+        if case .valid(let base) = Self.validateVendoAPIBase(
+            UserDefaults.standard.string(forKey: Self.vendoAPIBaseDefaultsKey)
+        ) {
+            apiBase = base
+        }
+        let service = try VendoService(apiKey: key, apiBase: apiBase)
         vendoService = service
         return service
     }
@@ -593,13 +624,24 @@ final class AppState: ObservableObject {
             vendoConnectionState = .error("Vendo key is empty.")
             return
         }
+        let validatedBase: String?
+        switch Self.validateVendoAPIBase(apiBase) {
+        case .useDefault:
+            validatedBase = nil
+        case .valid(let base):
+            validatedBase = base
+        case .rejected(let reason):
+            vendoConnectionState = .error(reason)
+            return
+        }
+        notionConnectError = nil
         vendoConnectionState = .validating
         do {
-            let service = try VendoService(apiKey: trimmed, apiBase: apiBase)
+            let service = try VendoService(apiKey: trimmed, apiBase: validatedBase)
             let connections = try await service.listConnections()
             Keychain.set(trimmed, for: Keychain.Key.vendoAPIKey)
-            if let apiBase, !apiBase.isEmpty {
-                UserDefaults.standard.set(apiBase, forKey: Self.vendoAPIBaseDefaultsKey)
+            if let validatedBase {
+                UserDefaults.standard.set(validatedBase, forKey: Self.vendoAPIBaseDefaultsKey)
             } else {
                 UserDefaults.standard.removeObject(forKey: Self.vendoAPIBaseDefaultsKey)
             }
