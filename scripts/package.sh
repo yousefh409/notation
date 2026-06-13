@@ -12,8 +12,15 @@
 #   CODE_SIGN_IDENTITY="Developer ID Application" \
 #   scripts/package.sh
 #
-# Notarization (optional): runs only when ALL THREE are set:
-#   APPLE_TEAM_ID, APPLE_ID, APPLE_APP_PASSWORD (app-specific password)
+# Notarization (optional). Preferred: a notarytool keychain profile, which
+# keeps the app-specific password out of the process list. One-time setup:
+#   xcrun notarytool store-credentials notary-profile \
+#     --apple-id you@example.com --team-id ABCDE12345
+# then run with NOTARY_KEYCHAIN_PROFILE=notary-profile (or rely on the
+# default profile name "notary-profile" by setting NOTARY_KEYCHAIN_PROFILE).
+# Fallback: set ALL THREE of APPLE_TEAM_ID, APPLE_ID, APPLE_APP_PASSWORD
+# (app-specific password) — note the password then appears in notarytool's
+# argv for the duration of the submit, visible to other same-user processes.
 
 set -euo pipefail
 
@@ -50,15 +57,26 @@ else
   echo "==> Building Release (ad-hoc signing)"
 fi
 
-xcodebuild \
+# Remove any previous build product so a failed compile can't silently get
+# packaged as a stale app, and log to a file so xcodebuild's exit status is
+# preserved (a `| grep || true` pipeline would swallow a build failure).
+APP_SRC="${DERIVED_DATA}/Build/Products/Release/${APP_NAME}.app"
+rm -rf "${APP_SRC}"
+mkdir -p "${DERIVED_DATA}"
+BUILD_LOG="${DERIVED_DATA}/xcodebuild.log"
+if ! xcodebuild \
   -project "${APP_NAME}.xcodeproj" \
   -scheme "${APP_NAME}" \
   -configuration Release \
   -derivedDataPath "${DERIVED_DATA}" \
   ${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"} \
-  build | grep -E "^\*\*|error:" || true
+  build > "${BUILD_LOG}" 2>&1; then
+  grep -E "^\*\*|error:" "${BUILD_LOG}" >&2 || true
+  echo "error: xcodebuild failed — full log: ${BUILD_LOG}" >&2
+  exit 1
+fi
+grep -E "^\*\*|error:" "${BUILD_LOG}" || true
 
-APP_SRC="${DERIVED_DATA}/Build/Products/Release/${APP_NAME}.app"
 if [[ ! -d "${APP_SRC}" ]]; then
   echo "error: build did not produce ${APP_SRC}" >&2
   exit 1
@@ -81,20 +99,34 @@ ditto -c -k --keepParent "${DIST}/${APP_NAME}.app" "${ZIP_PATH}"
 # ---------------------------------------------------------------------------
 # 5. Notarization (OPTIONAL — requires Developer ID signing above)
 # ---------------------------------------------------------------------------
-if [[ -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" ]]; then
+NOTARIZED=0
+if [[ -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
+  echo "==> Notarizing with keychain profile ${NOTARY_KEYCHAIN_PROFILE} (this can take a few minutes)"
+  xcrun notarytool submit "${ZIP_PATH}" \
+    --keychain-profile "${NOTARY_KEYCHAIN_PROFILE}" \
+    --wait
+  NOTARIZED=1
+elif [[ -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" ]]; then
+  # Fallback only: --password puts the app-specific password in notarytool's
+  # argv for the whole --wait, readable by other same-user processes via ps.
+  # Prefer NOTARY_KEYCHAIN_PROFILE (see header).
   echo "==> Notarizing (this can take a few minutes)"
   xcrun notarytool submit "${ZIP_PATH}" \
     --apple-id "${APPLE_ID}" \
     --team-id "${APPLE_TEAM_ID}" \
     --password "${APPLE_APP_PASSWORD}" \
     --wait
+  NOTARIZED=1
+else
+  echo "==> Skipping notarization (set NOTARY_KEYCHAIN_PROFILE — preferred — or APPLE_TEAM_ID, APPLE_ID, APPLE_APP_PASSWORD to enable)"
+fi
+
+if [[ "${NOTARIZED}" == "1" ]]; then
   echo "==> Stapling ticket to the app"
   xcrun stapler staple "${DIST}/${APP_NAME}.app"
   # Re-zip so the shipped zip contains the stapled app.
   rm -f "${ZIP_PATH}"
   ditto -c -k --keepParent "${DIST}/${APP_NAME}.app" "${ZIP_PATH}"
-else
-  echo "==> Skipping notarization (set APPLE_TEAM_ID, APPLE_ID, APPLE_APP_PASSWORD to enable)"
 fi
 
 # ---------------------------------------------------------------------------

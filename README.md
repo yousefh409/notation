@@ -88,14 +88,26 @@ To produce distributable artifacts (Release build → `dist/NotionAgent-<version
 scripts/package.sh
 ```
 
-Signing defaults to ad-hoc. For a notarized Developer ID build:
+Signing defaults to ad-hoc. For a notarized Developer ID build, store the
+notarization credentials in a keychain profile once (keeps the app-specific
+password out of the process list):
+
+```sh
+xcrun notarytool store-credentials notary-profile \
+  --apple-id you@example.com --team-id ABCDE12345
+```
+
+then:
 
 ```sh
 DEVELOPMENT_TEAM=ABCDE12345 \
 CODE_SIGN_IDENTITY="Developer ID Application" \
-APPLE_TEAM_ID=ABCDE12345 APPLE_ID=you@example.com APPLE_APP_PASSWORD=app-specific \
+NOTARY_KEYCHAIN_PROFILE=notary-profile \
 scripts/package.sh
 ```
+
+(Fallback: `APPLE_TEAM_ID`, `APPLE_ID`, `APPLE_APP_PASSWORD` instead of the
+profile — the password is then visible in `ps` while notarytool runs.)
 
 The app icon is generated, not hand-drawn — tweak and re-run `swift scripts/generate-icon.swift`.
 
