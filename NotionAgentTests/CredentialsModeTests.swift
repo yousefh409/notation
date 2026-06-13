@@ -75,6 +75,41 @@ final class CredentialsModeTests: XCTestCase {
         XCTAssertEqual(token, "ntn-vendo")
     }
 
+    // MARK: - Instance accessors (mode snapshotted once per request)
+
+    func testInstanceAnthropicKeyResolvesPerMode() {
+        XCTAssertEqual(
+            CredentialsMode.manual.anthropicKey { $0 == Keychain.Key.anthropicAPIKey ? "sk-manual" : nil },
+            "sk-manual"
+        )
+        XCTAssertEqual(
+            CredentialsMode.vendo.anthropicKey { $0 == Keychain.Key.vendoAnthropicKey ? "sk-vendo" : nil },
+            "sk-vendo"
+        )
+    }
+
+    func testInstanceNotionTokenResolvesPerMode() {
+        XCTAssertEqual(
+            CredentialsMode.manual.notionToken { $0 == Keychain.Key.notionAccessToken ? "ntn-manual" : nil },
+            "ntn-manual"
+        )
+        XCTAssertEqual(
+            CredentialsMode.vendo.notionToken { $0 == Keychain.Key.vendoNotionToken ? "ntn-vendo" : nil },
+            "ntn-vendo"
+        )
+    }
+
+    func testInstanceClaudeEndpointResolvesPerMode() {
+        XCTAssertEqual(
+            CredentialsMode.manual.claudeEndpoint.absoluteString,
+            "https://api.anthropic.com/v1/messages"
+        )
+        XCTAssertEqual(
+            CredentialsMode.vendo.claudeEndpoint.absoluteString,
+            "https://anthropic-proxy.vendo.run/v1/messages"
+        )
+    }
+
     // MARK: - Claude endpoint
 
     func testClaudeEndpointIsAnthropicAPIInManualMode() {

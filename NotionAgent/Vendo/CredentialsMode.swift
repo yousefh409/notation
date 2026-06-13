@@ -24,15 +24,41 @@ enum CredentialsMode: String {
         defaults.set(mode.rawValue, forKey: defaultsKey)
     }
 
+    /// Anthropic API key for this mode. `read` is injectable for tests.
+    func anthropicKey(read: (String) -> String? = Keychain.get) -> String? {
+        switch self {
+        case .vendo: return read(Keychain.Key.vendoAnthropicKey)
+        case .manual: return read(Keychain.Key.anthropicAPIKey)
+        }
+    }
+
+    /// Notion bearer token for this mode. `read` is injectable for tests.
+    func notionToken(read: (String) -> String? = Keychain.get) -> String? {
+        switch self {
+        case .vendo: return read(Keychain.Key.vendoNotionToken)
+        case .manual: return read(Keychain.Key.notionAccessToken)
+        }
+    }
+
+    /// Claude Messages endpoint for this mode.
+    var claudeEndpoint: URL {
+        switch self {
+        case .vendo: return Self.vendoClaudeEndpoint
+        case .manual: return Self.manualClaudeEndpoint
+        }
+    }
+
+    // Convenience accessors that read the active mode first. Callers that
+    // need more than one credential-derived value per operation (e.g. key AND
+    // endpoint) must snapshot `current()` once and use the instance
+    // accessors, so a mode switch mid-operation can't mix the two modes.
+
     /// Anthropic API key for the active mode. `read` is injectable for tests.
     static func anthropicKey(
         defaults: UserDefaults = .standard,
         read: (String) -> String? = Keychain.get
     ) -> String? {
-        switch current(defaults: defaults) {
-        case .vendo: return read(Keychain.Key.vendoAnthropicKey)
-        case .manual: return read(Keychain.Key.anthropicAPIKey)
-        }
+        current(defaults: defaults).anthropicKey(read: read)
     }
 
     /// Notion bearer token for the active mode. `read` is injectable for tests.
@@ -40,17 +66,11 @@ enum CredentialsMode: String {
         defaults: UserDefaults = .standard,
         read: (String) -> String? = Keychain.get
     ) -> String? {
-        switch current(defaults: defaults) {
-        case .vendo: return read(Keychain.Key.vendoNotionToken)
-        case .manual: return read(Keychain.Key.notionAccessToken)
-        }
+        current(defaults: defaults).notionToken(read: read)
     }
 
     /// Claude Messages endpoint for the active mode.
     static func claudeEndpoint(defaults: UserDefaults = .standard) -> URL {
-        switch current(defaults: defaults) {
-        case .vendo: return vendoClaudeEndpoint
-        case .manual: return manualClaudeEndpoint
-        }
+        current(defaults: defaults).claudeEndpoint
     }
 }

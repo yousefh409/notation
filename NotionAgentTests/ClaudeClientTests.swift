@@ -13,7 +13,7 @@ final class ClaudeClientTests: XCTestCase {
         // Vendo is connected on this machine.
         client = ClaudeClient(
             session: MockURLProtocol.makeSession(),
-            keyProvider: { "sk-ant-test" },
+            keyProvider: { _ in "sk-ant-test" },
             endpoint: CredentialsMode.manualClaudeEndpoint
         )
     }
@@ -47,7 +47,7 @@ final class ClaudeClientTests: XCTestCase {
     // MARK: - missing / empty key
 
     func testThrowsMissingKeyWhenProviderReturnsNil() async {
-        let c = ClaudeClient(session: MockURLProtocol.makeSession(), keyProvider: { nil })
+        let c = ClaudeClient(session: MockURLProtocol.makeSession(), keyProvider: { _ in nil })
         do {
             _ = try await c.send(system: "x", messages: [], tools: [])
             XCTFail("expected throw")
@@ -59,7 +59,7 @@ final class ClaudeClientTests: XCTestCase {
     }
 
     func testThrowsMissingKeyWhenProviderReturnsWhitespace() async {
-        let c = ClaudeClient(session: MockURLProtocol.makeSession(), keyProvider: { "   \n\t" })
+        let c = ClaudeClient(session: MockURLProtocol.makeSession(), keyProvider: { _ in "   \n\t" })
         do {
             _ = try await c.send(system: "x", messages: [], tools: [])
             XCTFail("expected throw")
@@ -140,7 +140,7 @@ final class ClaudeClientTests: XCTestCase {
         let proxy = URL(string: "https://anthropic-proxy.vendo.run/v1/messages")!
         let c = ClaudeClient(
             session: MockURLProtocol.makeSession(),
-            keyProvider: { "vendo-anthropic-token" },
+            keyProvider: { _ in "vendo-anthropic-token" },
             endpoint: proxy
         )
         _ = try await c.send(system: "s", messages: [], tools: [])

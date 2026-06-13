@@ -5,17 +5,19 @@ import Foundation
 final class ClaudeClient {
     /// Explicitly injected endpoint, or nil to resolve per request from the
     /// active CredentialsMode (manual → api.anthropic.com, vendo → Vendo proxy).
-    /// Resolved per request because client instances outlive mode switches.
+    /// Resolved per request because client instances outlive mode switches;
+    /// the mode is snapshotted once per request so the key and the endpoint
+    /// can never come from two different modes.
     private let fixedEndpoint: URL?
     private let session: URLSession
-    private let keyProvider: () -> String?
+    private let keyProvider: (CredentialsMode) -> String?
 
     /// Default model. Sonnet 4.6 — strong tool use, fast, cheap enough for this use case.
     static let defaultModel = "claude-sonnet-4-6"
 
     init(
         session: URLSession = URLSession(configuration: .default),
-        keyProvider: @escaping () -> String? = { CredentialsMode.anthropicKey() },
+        keyProvider: @escaping (CredentialsMode) -> String? = { $0.anthropicKey() },
         endpoint: URL? = nil
     ) {
         self.session = session
@@ -56,11 +58,14 @@ final class ClaudeClient {
         model: String = defaultModel,
         maxTokens: Int = 2048
     ) async throws -> Response {
-        guard let apiKey = keyProvider()?.nonEmpty else {
+        // Snapshot the mode once so the key and the endpoint always resolve
+        // from the same mode, even if the user flips modes mid-request.
+        let mode = CredentialsMode.current()
+        guard let apiKey = keyProvider(mode)?.nonEmpty else {
             throw ClaudeError.missingKey
         }
 
-        let endpoint = fixedEndpoint ?? CredentialsMode.claudeEndpoint()
+        let endpoint = fixedEndpoint ?? mode.claudeEndpoint
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
         req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
