@@ -1,0 +1,5 @@
+name: notion-agent
+version: 1
+integrations:
+  - notion
+  - anthropic
