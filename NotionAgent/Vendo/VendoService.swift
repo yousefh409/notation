@@ -52,8 +52,13 @@ final class VendoService {
         try await client.connections.list()
     }
 
+    /// Builds the hosted connect page URL. `state` is deliberately nil: a
+    /// CSRF state is only meaningful when verified on a return callback, and
+    /// this app passes no `returnTo` — completion is detected by polling the
+    /// connection status, so trust rests on the app key staying secret. A
+    /// random state here would only look like protection without being any.
     func connectURL(slug: String) async throws -> URL {
-        try await client.connectURL(slug: slug, returnTo: nil, state: UUID().uuidString)
+        try await client.connectURL(slug: slug, returnTo: nil, state: nil)
     }
 
     func balance() async throws -> Balance {
