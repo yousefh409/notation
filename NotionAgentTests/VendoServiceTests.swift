@@ -1,4 +1,5 @@
 import XCTest
+import Vendo
 @testable import NotionAgent
 
 final class VendoServiceTests: XCTestCase {
@@ -76,5 +77,62 @@ final class VendoServiceTests: XCTestCase {
     func testPollAttemptsIsZeroForNonPositiveInputs() {
         XCTAssertEqual(VendoService.pollAttempts(timeout: 10, interval: 0), 0)
         XCTAssertEqual(VendoService.pollAttempts(timeout: 0, interval: 2), 0)
+    }
+
+    // MARK: - Credential extraction (server vends under metadata.credential)
+
+    private func makeConnection(json: [String: Any]) throws -> Connection {
+        var full: [String: Any] = [
+            "slug": "notion",
+            "display_name": "Notion",
+            "category": "productivity",
+            "profile": "oauth_app_install",
+            "status": "connected",
+        ]
+        json.forEach { full[$0] = $1 }
+        let data = try JSONSerialization.data(withJSONObject: full)
+        return try JSONDecoder().decode(Connection.self, from: data)
+    }
+
+    func testExtractsPreferredKeyFromMetadataCredential() throws {
+        // Production nests the decrypted credential under metadata.credential;
+        // the SDK's top-level `credential` stays nil.
+        let conn = try makeConnection(json: [
+            "metadata": ["credential": ["NOTION_TOKEN": "ntn_secret", "other": "x"]]
+        ])
+        XCTAssertNil(conn.credential)
+        XCTAssertEqual(
+            VendoService.extractCredentialToken(connection: conn, preferredKeys: ["NOTION_TOKEN"]),
+            "ntn_secret"
+        )
+    }
+
+    func testTopLevelCredentialWinsOverMetadata() throws {
+        let conn = try makeConnection(json: [
+            "credential": ["NOTION_TOKEN": "top"],
+            "metadata": ["credential": ["NOTION_TOKEN": "nested"]],
+        ])
+        XCTAssertEqual(
+            VendoService.extractCredentialToken(connection: conn, preferredKeys: ["NOTION_TOKEN"]),
+            "top"
+        )
+    }
+
+    func testFallsBackToFirstStringValueWhenNoPreferredKeyMatches() throws {
+        let conn = try makeConnection(json: [
+            "metadata": ["credential": ["SOME_VAR": "value-1", "A_FLAG": true]]
+        ])
+        XCTAssertEqual(
+            VendoService.extractCredentialToken(connection: conn, preferredKeys: ["NOTION_TOKEN"]),
+            "value-1"
+        )
+    }
+
+    func testReturnsNilForMissingConnectionOrEmptyCredential() throws {
+        XCTAssertNil(VendoService.extractCredentialToken(connection: nil, preferredKeys: ["X"]))
+        let bare = try makeConnection(json: [:])
+        XCTAssertNil(VendoService.extractCredentialToken(connection: bare, preferredKeys: ["X"]))
+        let empty = try makeConnection(json: ["metadata": ["credential": [String: String]()]])
+        XCTAssertNil(VendoService.extractCredentialToken(connection: empty, preferredKeys: ["X"]))
     }
 }

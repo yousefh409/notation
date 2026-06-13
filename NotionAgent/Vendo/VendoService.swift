@@ -35,11 +35,13 @@ enum VendoServiceError: LocalizedError {
 /// without the SDK (which hard-codes URLSession.shared).
 final class VendoService {
     let client: Vendo
+    private let apiKey: String
 
     /// IMPORTANT: the SDK detects Vendo mode ONLY via its env dict. A
     /// Finder-launched app has no shell env, so the stored key is injected
     /// as VENDO_API_KEY here — never rely on the process environment.
     init(apiKey: String, apiBase: String? = nil) throws {
+        self.apiKey = apiKey
         client = try Vendo(baseURL: apiBase, env: ["VENDO_API_KEY": apiKey])
     }
 
@@ -59,39 +61,93 @@ final class VendoService {
     }
 
     /// Polls connections.list() until the slug reports connected, a failure
-    /// status appears, or the timeout elapses.
+    /// status appears, the key fails persistently, or the timeout elapses.
     func waitForConnection(
         slug: String,
         timeout: TimeInterval = 180,
         interval: TimeInterval = 2
     ) async throws -> Connection {
         let attempts = Self.pollAttempts(timeout: timeout, interval: interval)
+        var consecutiveErrors = 0
+        var lastError: Error?
         for attempt in 0..<attempts {
-            if let conn = try? await client.connections.get(slug: slug) {
-                switch Self.interpretStatus(conn.status, errorMessage: conn.errorMessage) {
-                case .connected: return conn
-                case .failed(let message): throw VendoServiceError.connectionFailed(message)
-                case .pending: break
+            do {
+                if let conn = try await client.connections.get(slug: slug) {
+                    switch Self.interpretStatus(conn.status, errorMessage: conn.errorMessage) {
+                    case .connected: return conn
+                    case .failed(let message): throw VendoServiceError.connectionFailed(message)
+                    case .pending: break
+                    }
+                }
+                consecutiveErrors = 0
+            } catch let error as VendoServiceError {
+                throw error
+            } catch {
+                // Transient API errors are tolerated, but a key that fails
+                // every poll (revoked mid-flow) should fail fast, not burn
+                // the whole timeout.
+                consecutiveErrors += 1
+                lastError = error
+                if consecutiveErrors >= 3 {
+                    throw VendoServiceError.connectionFailed(error.localizedDescription)
                 }
             }
             if attempt < attempts - 1 {
                 try await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
             }
         }
+        if let lastError { throw VendoServiceError.connectionFailed(lastError.localizedDescription) }
         throw VendoServiceError.timedOut
     }
 
-    /// Fetches fresh integration tokens and writes them into the Keychain.
-    /// Failures are tolerated per slug (e.g. Notion not yet connected) and
-    /// returned for optional reporting.
+    /// Resolves fresh integration credentials and writes them into the
+    /// Keychain. Failures are tolerated per slug (e.g. Notion not yet
+    /// connected) and returned for optional reporting.
+    ///
+    /// Production contracts (live-verified, they differ from the SDK README):
+    /// - Anthropic: the Vendo app key itself is the x-api-key the Anthropic
+    ///   proxy accepts — no credential fetch involved.
+    /// - Notion: the token rides along in connections.list() under
+    ///   metadata.credential (the SDK's top-level `credential` field is not
+    ///   populated by the server). The credentials-service `token()` call is
+    ///   kept as a fallback.
     @discardableResult
     func refreshTokens() async -> [String: Error] {
         var failures: [String: Error] = [:]
-        do { Keychain.set(try await client.token("notion"), for: Keychain.Key.vendoNotionToken) }
-        catch { failures["notion"] = error }
-        do { Keychain.set(try await client.token("anthropic"), for: Keychain.Key.vendoAnthropicKey) }
-        catch { failures["anthropic"] = error }
+        Keychain.set(apiKey, for: Keychain.Key.vendoAnthropicKey)
+        do {
+            let notion = try await client.connections.get(slug: "notion")
+            if let token = Self.extractCredentialToken(
+                connection: notion,
+                preferredKeys: ["NOTION_TOKEN", "access_token", "NOTION_API_TOKEN"]
+            ) {
+                Keychain.set(token, for: Keychain.Key.vendoNotionToken)
+            } else {
+                Keychain.set(try await client.token("notion"), for: Keychain.Key.vendoNotionToken)
+            }
+        } catch { failures["notion"] = error }
         return failures
+    }
+
+    /// Digs the provider token out of a Connection. The server vends the
+    /// decrypted credential dict under metadata.credential; the SDK's
+    /// `credential` property is checked first in case a future server
+    /// version starts populating it.
+    static func extractCredentialToken(
+        connection: Connection?,
+        preferredKeys: [String]
+    ) -> String? {
+        guard let connection else { return nil }
+        var dict: [String: Any] = connection.credential?.mapValues(\.value) ?? [:]
+        if dict.isEmpty, let nested = connection.metadata?["credential"]?.value as? [String: Any] {
+            dict = nested
+        }
+        for key in preferredKeys {
+            if let token = dict[key] as? String, !token.isEmpty { return token }
+        }
+        return dict.keys.sorted()
+            .compactMap { dict[$0] as? String }
+            .first { !$0.isEmpty }
     }
 
     /// Evicts the SDK's in-memory token cache so the next refresh re-fetches.

@@ -8,7 +8,14 @@ final class ClaudeClientTests: XCTestCase {
     override func setUp() {
         super.setUp()
         MockURLProtocol.reset()
-        client = ClaudeClient(session: MockURLProtocol.makeSession(), keyProvider: { "sk-ant-test" })
+        // Endpoint pinned explicitly: the default resolves from the test
+        // host's real UserDefaults, which flips to the Vendo proxy once
+        // Vendo is connected on this machine.
+        client = ClaudeClient(
+            session: MockURLProtocol.makeSession(),
+            keyProvider: { "sk-ant-test" },
+            endpoint: CredentialsMode.manualClaudeEndpoint
+        )
     }
 
     override func tearDown() {
