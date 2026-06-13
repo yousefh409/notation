@@ -344,6 +344,10 @@ final class AppState: ObservableObject {
     }
 
     private func runAgent() async {
+        // A new turn always starts clean — stale errors from a previous turn
+        // shouldn't linger in the popover.
+        errorMessage = nil
+
         // Quick-capture bypass: no LLM, just dump a bullet straight to the target.
         if quickCaptureMode && !dryRunThisTurn {
             await runQuickCapture()
@@ -421,16 +425,44 @@ final class AppState: ObservableObject {
         pendingRouteHint = nil
     }
 
-    private static func traceLine(name: String, input: [String: Any]) -> String {
+    /// Maps a tool call to an SF Symbol + human-readable line for the live HUD.
+    nonisolated static func traceLine(name: String, input: [String: Any]) -> ToolTraceLine {
         switch name {
-        case "search_pages":      return "🔍 search: \(input["query"] as? String ?? "")"
-        case "list_recent_pages": return "📋 list recent"
-        case "read_page":         return "📖 read \(input["page_id"] as? String ?? "")"
-        case "create_page":       return "✍️ create: \(input["title"] as? String ?? "")"
-        case "append_blocks":     return "➕ append to \(input["page_id"] as? String ?? "")"
-        case "update_block":      return "✏️ edit block \(input["block_id"] as? String ?? "")"
-        default:                  return "• \(name)"
+        case "search_pages":      return ToolTraceLine(symbol: "magnifyingglass", text: "Searching \u{201C}\(input["query"] as? String ?? "")\u{201D}")
+        case "list_recent_pages": return ToolTraceLine(symbol: "list.bullet", text: "Listing recent pages")
+        case "read_page":         return ToolTraceLine(symbol: "book", text: "Reading \(input["page_id"] as? String ?? "page")")
+        case "create_page":       return ToolTraceLine(symbol: "doc.badge.plus", text: "Creating \u{201C}\(input["title"] as? String ?? "")\u{201D}")
+        case "append_blocks":     return ToolTraceLine(symbol: "text.append", text: "Appending to \(input["page_id"] as? String ?? "page")")
+        case "update_block":      return ToolTraceLine(symbol: "pencil", text: "Editing block \(input["block_id"] as? String ?? "")")
+        default:                  return ToolTraceLine(symbol: "wrench.and.screwdriver", text: name)
         }
+    }
+
+    // MARK: - Hotkey display
+
+    /// Display string for the recorded global hotkey, e.g. "⌥Space".
+    /// UI copy should always use this instead of hard-coding a combo.
+    var hotkeyDisplayName: String {
+        Self.hotkeyDescription(keyCode: hotkeyKeyCode, flagsRaw: hotkeyFlagsRaw)
+    }
+
+    /// The recorded hotkey with Shift added — the dry-run variant, e.g. "⇧⌥Space".
+    var dryRunHotkeyDisplayName: String {
+        Self.dryRunHotkeyDescription(keyCode: hotkeyKeyCode, flagsRaw: hotkeyFlagsRaw)
+    }
+
+    nonisolated static func hotkeyDescription(keyCode: Int, flagsRaw: Int) -> String {
+        HotkeyRecorder.format(
+            keyCode: UInt16(clamping: keyCode),
+            flags: NSEvent.ModifierFlags(rawValue: UInt(bitPattern: flagsRaw))
+        )
+    }
+
+    nonisolated static func dryRunHotkeyDescription(keyCode: Int, flagsRaw: Int) -> String {
+        HotkeyRecorder.format(
+            keyCode: UInt16(clamping: keyCode),
+            flags: NSEvent.ModifierFlags(rawValue: UInt(bitPattern: flagsRaw)).union(.shift)
+        )
     }
 
     // MARK: - Undo / Retry
@@ -457,6 +489,7 @@ final class AppState: ObservableObject {
                 self.transcript = edited
                 self.lastContext = nil
                 self.dryRunThisTurn = false
+                self.errorMessage = nil
                 await self.runAgent()
             }
         }

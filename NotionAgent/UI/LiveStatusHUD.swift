@@ -1,6 +1,12 @@
 import AppKit
 import SwiftUI
 
+/// One line of the agent's tool-call trace: an SF Symbol plus readable text.
+struct ToolTraceLine: Equatable, Sendable {
+    let symbol: String
+    let text: String
+}
+
 /// Live, floating, non-activating panel that surfaces what the app is doing
 /// *right now* across the full turn lifecycle:
 ///   - listening  → mic indicator + running transcript + captured-context badge
@@ -8,6 +14,8 @@ import SwiftUI
 ///   - tools      → streaming list of tool calls as the agent works
 ///
 /// Callers drive it by setting `state`. `.hidden` closes the panel.
+/// The panel self-sizes to its content (fixed width, natural height) so long
+/// transcripts and traces are never clipped.
 @MainActor
 final class LiveStatusHUDController: ObservableObject {
     static let shared = LiveStatusHUDController()
@@ -16,47 +24,55 @@ final class LiveStatusHUDController: ObservableObject {
         case hidden
         case listening(transcript: String, context: String?)
         case processing(label: String)
-        case tooling(trace: [String])
+        case tooling(trace: [ToolTraceLine])
     }
 
     @Published var stage: Stage = .hidden
 
     private var panel: NSPanel?
+    private var host: NSHostingController<AnyView>?
+
+    static let width: CGFloat = 420
 
     func set(_ new: Stage) {
         stage = new
         if case .hidden = new {
             dismiss()
-        } else if panel == nil {
-            present()
+        } else {
+            presentIfNeeded()
         }
     }
 
-    func appendTrace(_ line: String) {
+    func appendTrace(_ line: ToolTraceLine) {
         if case .tooling(let existing) = stage {
             stage = .tooling(trace: existing + [line])
         } else {
             stage = .tooling(trace: [line])
         }
-        if panel == nil { present() }
+        presentIfNeeded()
     }
 
     func updateTranscript(_ text: String, context: String?) {
         stage = .listening(transcript: text, context: context)
-        if panel == nil { present() }
+        presentIfNeeded()
     }
 
     func setProcessing(_ label: String) {
         stage = .processing(label: label)
+        presentIfNeeded()
+    }
+
+    private func presentIfNeeded() {
         if panel == nil { present() }
+        resizeToFit()
     }
 
     private func present() {
-        let host = NSHostingController(rootView: LiveStatusHUDView().environmentObject(self))
-        host.view.frame = NSRect(x: 0, y: 0, width: 420, height: 120)
+        let host = NSHostingController(rootView: AnyView(LiveStatusHUDView().environmentObject(self)))
+        self.host = host
 
         let p = NSPanel(
-            contentRect: host.view.frame,
+            contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 80),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -69,21 +85,32 @@ final class LiveStatusHUDController: ObservableObject {
         p.isOpaque = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.contentViewController = host
-
-        if let screen = NSScreen.main {
-            let origin = CGPoint(
-                x: screen.visibleFrame.midX - host.view.frame.width / 2,
-                y: screen.visibleFrame.maxY - host.view.frame.height - 24
-            )
-            p.setFrameOrigin(origin)
-        }
         p.orderFrontRegardless()
         panel = p
+    }
+
+    /// Resize the panel to the SwiftUI content's natural height, keeping it
+    /// pinned to the top-center of the screen.
+    private func resizeToFit() {
+        guard let panel, let host else { return }
+        host.view.layoutSubtreeIfNeeded()
+        var size = host.view.fittingSize
+        size.width = Self.width
+        guard size.height > 0 else { return }
+        var origin = panel.frame.origin
+        if let screen = NSScreen.main {
+            origin = CGPoint(
+                x: screen.visibleFrame.midX - size.width / 2,
+                y: screen.visibleFrame.maxY - size.height - 24
+            )
+        }
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
     }
 
     private func dismiss() {
         panel?.orderOut(nil)
         panel = nil
+        host = nil
     }
 }
 
@@ -105,12 +132,12 @@ private struct LiveStatusHUDView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+        .frame(width: LiveStatusHUDController.width, alignment: .leading)
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.primary.opacity(0.08), lineWidth: 1)
         )
-        .frame(width: 420)
     }
 
     private func listening(transcript: String, context: String?) -> some View {
@@ -131,9 +158,9 @@ private struct LiveStatusHUDView: View {
                 Text(transcript)
                     .font(.system(.body, design: .default))
                     .foregroundStyle(.primary)
-                    .lineLimit(3)
+                    .lineLimit(6)
             } else {
-                Text("Speak now; release ⌥Space to send.")
+                Text("Speak now — release \(AppState.shared.hotkeyDisplayName) to send.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -148,30 +175,40 @@ private struct LiveStatusHUDView: View {
         }
     }
 
-    private func tooling(trace: [String]) -> some View {
+    private func tooling(trace: [ToolTraceLine]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text("Thinking…").font(.system(.callout, weight: .semibold))
                 Spacer()
             }
-            ForEach(Array(trace.suffix(4).enumerated()), id: \.offset) { _, line in
-                Text(line)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            ForEach(Array(trace.suffix(5).enumerated()), id: \.offset) { _, line in
+                Label {
+                    Text(line.text).lineLimit(1)
+                } icon: {
+                    Image(systemName: line.symbol)
+                        .frame(width: 14)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
         }
     }
 }
 
 private struct PulsingMic: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var on = false
+
     var body: some View {
         Image(systemName: "mic.fill")
             .foregroundStyle(.red)
-            .scaleEffect(on ? 1.15 : 0.9)
-            .animation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true), value: on)
+            .scaleEffect(on && !reduceMotion ? 1.15 : 0.95)
+            .animation(
+                reduceMotion ? nil : .easeInOut(duration: 0.6).repeatForever(autoreverses: true),
+                value: on
+            )
             .onAppear { on = true }
+            .accessibilityLabel("Recording")
     }
 }
